@@ -22,7 +22,7 @@
     "type": "module"
   },
   "action": {
-    "default_title": "使用本译翻译当前页",
+    "default_title": "翻译或取消当前页",
     "default_icon": {
       "16": "assets/icons/benyi-logo-16.png",
       "32": "assets/icons/benyi-logo-32.png"
@@ -40,7 +40,7 @@
         "default": "Ctrl+Shift+U",
         "mac": "Command+Shift+U"
       },
-      "description": "翻译当前页面"
+      "description": "翻译或取消当前页面"
     },
     "toggle-pause-translation": {
       "suggested_key": {
@@ -50,10 +50,6 @@
       "description": "暂停或继续翻译"
     },
     "cancel-translation": {
-      "suggested_key": {
-        "default": "Ctrl+Shift+X",
-        "mac": "Command+Shift+X"
-      },
       "description": "取消当前翻译"
     },
     "undo-translation": {

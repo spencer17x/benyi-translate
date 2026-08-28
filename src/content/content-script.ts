@@ -34,7 +34,7 @@ import {
 } from "./dom";
 import { observePageNavigation } from "./navigation";
 import { initializeSelectionTranslation } from "./selection";
-import { acceptsDynamicContent } from "./task-policy";
+import { acceptsDynamicContent, translationToggleAction } from "./task-policy";
 
 declare global {
   var __benyiContentScriptInstance: { buildId: string; dispose(): void } | undefined;
@@ -291,9 +291,7 @@ function initializeContentScript(): () => void {
 
     switch (command) {
       case PANEL_COMMANDS.translatePage:
-        if (activeTask?.status === "paused") {
-          await resumeTask(identity());
-        } else {
+        if (translationToggleAction(activeTask?.status ?? "idle") === "start") {
           await startTask({
             version: PROTOCOL_VERSION,
             type: "PAGE_COLLECT",
@@ -304,6 +302,8 @@ function initializeContentScript(): () => void {
             targetLanguage: "zh",
             mode: activeTask?.mode ?? "bilingual",
           });
+        } else {
+          cancelTask();
         }
         break;
       case PANEL_COMMANDS.togglePause:
@@ -352,7 +352,7 @@ function initializeContentScript(): () => void {
     sendPageState();
 
     await discoverSegments();
-    if (!matchesActiveTask(message) || !activeTask) return;
+    if (!matchesActiveTask(message) || activeTask?.status !== "collecting") return;
 
     if (activeTask.segments.size === 0) {
       activeTask.status = "completed";
@@ -364,7 +364,7 @@ function initializeContentScript(): () => void {
     sendPageState();
     try {
       const approved = await preparePageModels();
-      if (!matchesActiveTask(message) || !activeTask) return;
+      if (!matchesActiveTask(message) || activeTask?.status !== "preparing") return;
       if (!approved) {
         activeTask.status = "completed";
         destroyPageModels();
@@ -384,7 +384,7 @@ function initializeContentScript(): () => void {
     activeTask.status = "collecting";
     sendPageState();
     await discoverSegments();
-    if (!matchesActiveTask(message) || !activeTask) return;
+    if (!matchesActiveTask(message) || activeTask?.status !== "collecting") return;
 
     for (const state of activeTask.segments.values()) {
       if (state.status === "sent" || state.status === "cancelled") state.status = "queued";
@@ -394,7 +394,7 @@ function initializeContentScript(): () => void {
         activeTask.status = "preparing";
         sendPageState();
         const approved = await preparePageModels();
-        if (!matchesActiveTask(message) || !activeTask) return;
+        if (!matchesActiveTask(message) || activeTask?.status !== "preparing") return;
         if (!approved) {
           activeTask.status = "completed";
           destroyPageModels();

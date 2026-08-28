@@ -34,7 +34,7 @@ describe("extension manifest", () => {
         default: "Ctrl+Shift+U",
         mac: "Command+Shift+U",
       },
-      description: "翻译当前页面",
+      description: "翻译或取消当前页面",
     });
     expect(manifest.commands?.["toggle-pause-translation"]).toEqual({
       suggested_key: {
@@ -44,10 +44,6 @@ describe("extension manifest", () => {
       description: "暂停或继续翻译",
     });
     expect(manifest.commands?.["cancel-translation"]).toEqual({
-      suggested_key: {
-        default: "Ctrl+Shift+X",
-        mac: "Command+Shift+X",
-      },
       description: "取消当前翻译",
     });
     expect(manifest.commands?.["undo-translation"]).toEqual({
@@ -70,7 +66,7 @@ describe("extension manifest", () => {
       "16": "assets/icons/benyi-logo-16.png",
       "32": "assets/icons/benyi-logo-32.png",
     });
-    expect(manifest.action?.default_title).toBe("使用本译翻译当前页");
+    expect(manifest.action?.default_title).toBe("翻译或取消当前页");
     expect(manifest.permissions).toEqual([
       "activeTab",
       "contextMenus",
