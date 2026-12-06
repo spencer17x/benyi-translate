@@ -71,7 +71,7 @@ Content Script 不信任网页脚本，不通过页面全局变量交换敏感�
 - 每个标签页最多存在一个页面翻译任务，使用 `tabId + pageId + taskId` 唯一标识。
 - 切换标签页不取消原任务；Side Panel 默认显示当前活动标签页的状态。
 - 用户关闭 Side Panel 后任务继续运行；重新打开后从 Content Script 恢复当前状态和进度。
-- 工具栏按钮和整页翻译快捷键共用状态切换命令：空闲或终态时开始新任务，收集、准备、翻译或暂停时取消当前任务；取消后已完成译文继续保留。
+- 工具栏按钮和整页翻译快捷键共用状态切换命令：空闲时开始新任务，存在任务或译文时中止当前工作并撤销全部译文；独立取消命令仍只停止任务并保留已完成译文。
 
 ### 2.4 Translation Engine
 
@@ -99,18 +99,32 @@ type TaskIdentity = {
 
 type PanelToPageMessage =
   | { version: 1; type: "PANEL_HELLO"; tabId: number }
-  | ({ version: 1; type: "PAGE_COLLECT" } & TaskIdentity)
-  | ({ version: 1; type: "TRANSLATION_RESULT"; batchId: string; results: SegmentResult[] } & TaskIdentity)
+  | ({
+      version: 1;
+      type: "PAGE_COLLECT";
+      sourceLanguage: string;
+      targetLanguage: string;
+      mode: DisplayMode;
+    } & TaskIdentity)
   | ({ version: 1; type: "TRANSLATION_PAUSE" | "TRANSLATION_RESUME" | "TRANSLATION_CANCEL" } & TaskIdentity)
-  | ({ version: 1; type: "TASK_COMPLETE" | "PAGE_UNDO" } & TaskIdentity)
-  | ({ version: 1; type: "TASK_FAIL"; errorCode: string } & TaskIdentity)
-  | ({ version: 1; type: "PAGE_MODE_SET"; mode: DisplayMode } & TaskIdentity);
+  | ({ version: 1; type: "PAGE_MODE_SET"; mode: DisplayMode } & TaskIdentity)
+  | ({ version: 1; type: "PAGE_UNDO" } & TaskIdentity);
 
 type PageToPanelMessage =
-  | { version: 1; type: "PAGE_STATE"; status: TaskStatus; progress: TaskProgress }
-  | ({ version: 1; type: "PAGE_COLLECTION"; sourceSample: string; total: number } & TaskIdentity)
-  | ({ version: 1; type: "PAGE_SEGMENTS"; batchId: string; segments: SegmentInput[]; done: boolean } & TaskIdentity)
+  | {
+      version: 1;
+      type: "PAGE_STATE";
+      tabId: number;
+      pageId: string;
+      taskId?: string;
+      status: TaskStatus;
+      mode: DisplayMode;
+      progress: TaskProgress;
+      downloadProgress?: number;
+      errorCode?: string;
+    }
   | ({ version: 1; type: "TASK_PROGRESS"; progress: TaskProgress } & TaskIdentity)
+  | ({ version: 1; type: "TASK_STATUS"; status: TaskStatus } & TaskIdentity)
   | ({ version: 1; type: "TASK_ERROR"; errorCode: string } & TaskIdentity);
 ```
 

@@ -8,6 +8,8 @@ import {
 import {
   MAX_SELECTION_CHARACTERS,
   PROTOCOL_VERSION,
+  type PingMessage,
+  type PingResponse,
   type SelectionTranslateMessage,
 } from "../shared/protocol";
 
@@ -99,6 +101,14 @@ async function prepareSelectionTranslation(tabId: number, sourceText?: string): 
 }
 
 async function ensureContentScript(tabId: number): Promise<void> {
+  const ping: PingMessage = { version: PROTOCOL_VERSION, type: "BENYI_PING" };
+  try {
+    const response = (await chrome.tabs.sendMessage(tabId, ping)) as PingResponse | undefined;
+    if (response?.type === "BENYI_PONG") return;
+  } catch {
+    // Expected before the content script has been injected.
+  }
+
   await chrome.scripting.executeScript({
     target: { tabId },
     files: ["content/content-script.js"],

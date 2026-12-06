@@ -20,14 +20,14 @@ describe("acceptsDynamicContent", () => {
 describe("translationToggleAction", () => {
   it.each([
     ["idle", "start"],
-    ["collecting", "cancel"],
-    ["preparing", "cancel"],
-    ["translating", "cancel"],
-    ["paused", "cancel"],
-    ["cancelled", "start"],
-    ["completed", "start"],
-    ["failed", "start"],
-  ] satisfies [TaskStatus, "start" | "cancel"][])("maps %s to %s", (status, expected) => {
+    ["collecting", "undo"],
+    ["preparing", "undo"],
+    ["translating", "undo"],
+    ["paused", "undo"],
+    ["cancelled", "undo"],
+    ["completed", "undo"],
+    ["failed", "undo"],
+  ] satisfies [TaskStatus, "start" | "undo"][])("maps %s to %s", (status, expected) => {
     expect(translationToggleAction(status)).toBe(expected);
   });
 });

@@ -10,6 +10,8 @@ export type PageNavigationObserver = {
   dispose(): void;
 };
 
+type NavigationApiLike = EventTarget;
+
 export function observePageNavigation(
   view: Window,
   onNavigate: (change: PageNavigationChange) => void,
@@ -26,16 +28,19 @@ export function observePageNavigation(
     onNavigate({ previousUrl, currentUrl: nextUrl });
   };
 
+  const navigationApi = (view as Window & { navigation?: NavigationApiLike }).navigation;
+  navigationApi?.addEventListener("currententrychange", check);
   view.addEventListener("popstate", check);
   view.addEventListener("hashchange", check);
-  const pollTimer = view.setInterval(check, pollIntervalMs);
+  const pollTimer = navigationApi ? undefined : view.setInterval(check, pollIntervalMs);
 
   return {
     check,
     dispose() {
+      navigationApi?.removeEventListener("currententrychange", check);
       view.removeEventListener("popstate", check);
       view.removeEventListener("hashchange", check);
-      view.clearInterval(pollTimer);
+      if (pollTimer !== undefined) view.clearInterval(pollTimer);
     },
   };
 }

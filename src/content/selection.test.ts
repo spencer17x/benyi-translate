@@ -2,6 +2,7 @@ import { JSDOM } from "jsdom";
 import { describe, expect, it } from "vitest";
 import {
   createSelectionUi,
+  initializeSelectionTranslation,
   MAX_SELECTION_CHARACTERS,
   positionPopover,
   validateSelectionText,
@@ -51,5 +52,28 @@ describe("selection translation", () => {
     expect(ui.host.shadowRoot?.querySelector(".source")?.textContent).toBe("Selected source");
     expect(ui.host.shadowRoot?.querySelector(".result")?.textContent).toBe(maliciousText);
     expect(ui.host.shadowRoot?.querySelector("img")).toBeNull();
+  });
+
+  it("keeps the popover open when scrolling inside the card and closes it on page scroll", async () => {
+    const dom = new JSDOM("<!doctype html><body><p>Source</p></body>");
+    const document = dom.window.document;
+    const view = dom.window as unknown as Window;
+    const controller = initializeSelectionTranslation(document, view);
+
+    await controller.translate("   ");
+    const host = document.querySelector<HTMLElement>("[data-benyi-root='selection']");
+    expect(host).not.toBeNull();
+    expect(host?.hidden).toBe(false);
+
+    const internalScroll = new dom.window.Event("scroll", { bubbles: false, composed: true });
+    Object.defineProperty(internalScroll, "composedPath", { value: () => [host] });
+    host?.dispatchEvent(internalScroll);
+    expect(host?.hidden).toBe(false);
+
+    document.dispatchEvent(new dom.window.Event("scroll", { bubbles: false }));
+    expect(host?.hidden).toBe(true);
+
+    controller.dispose();
+    expect(document.querySelector("[data-benyi-root='selection']")).toBeNull();
   });
 });

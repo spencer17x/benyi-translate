@@ -11,6 +11,7 @@ import {
   type TaskProgress,
   type TaskStatus,
 } from "../shared/protocol";
+import { createId } from "../shared/id";
 import { PANEL_COMMANDS, type PanelCommand } from "../shared/commands";
 import type { PageCommandMessage } from "../shared/engine-protocol";
 import {
@@ -47,6 +48,8 @@ let activePort: chrome.runtime.Port | undefined;
 let pageId: string | undefined;
 let taskId: string | undefined;
 let taskStatus: TaskStatus = "idle";
+let taskErrorCode: string | undefined;
+let downloadProgress: number | undefined;
 let displayMode: DisplayMode = "bilingual";
 let progress: TaskProgress = emptyProgress();
 let connectionInFlight: Promise<void> | undefined;
@@ -214,6 +217,8 @@ function handlePageMessage(message: unknown): void {
       pageId = message.pageId;
       taskId = message.taskId;
       taskStatus = message.status;
+      taskErrorCode = message.status === "failed" ? message.errorCode : undefined;
+      downloadProgress = message.status === "preparing" ? message.downloadProgress : undefined;
       displayMode = message.mode;
       progress = message.progress;
       updateModeButtons();
@@ -230,32 +235,55 @@ function handlePageMessage(message: unknown): void {
     case "TASK_STATUS":
       if (!matchesCurrentTask(message)) return;
       taskStatus = message.status;
+      if (message.status !== "failed") taskErrorCode = undefined;
       renderStatusFromTask();
       renderControls();
       break;
     case "TASK_ERROR":
       if (!matchesCurrentTask(message)) return;
       taskStatus = "failed";
+      taskErrorCode = message.errorCode;
       setStatus(errorCodeMessage(message.errorCode), "error");
       renderControls();
-      break;
-    case "PAGE_COLLECTION":
-    case "PAGE_SEGMENTS":
       break;
   }
 }
 
 async function startOrResumeTranslation(): Promise<void> {
+  if (activeTabId === undefined || pageId === undefined || !activePort) {
+    setStatus("无法连接当前页面，请刷新后重试。", "error");
+    renderControls();
+    return;
+  }
+
+  taskErrorCode = undefined;
+  const previousStatus = taskStatus;
+  if (previousStatus === "paused") {
+    const identity = currentIdentity();
+    if (identity) {
+      taskStatus = "collecting";
+      setStatus("正在继续当前页面翻译…", "active");
+      renderControls();
+      postToPage({ version: PROTOCOL_VERSION, type: "TRANSLATION_RESUME", ...identity });
+      return;
+    }
+  }
+
+  const nextTaskId = createId();
+  taskId = nextTaskId;
   taskStatus = "preparing";
   setStatus("正在准备 Chrome 本地语言能力…", "active");
   renderControls();
-  try {
-    await runPageCommand(PANEL_COMMANDS.translatePage);
-  } catch {
-    taskStatus = "failed";
-    setStatus("无法启动当前页面翻译，请刷新后重试。", "error");
-    renderControls();
-  }
+  postToPage({
+    version: PROTOCOL_VERSION,
+    type: "PAGE_COLLECT",
+    tabId: activeTabId,
+    pageId,
+    taskId: nextTaskId,
+    sourceLanguage: "en",
+    targetLanguage: "zh",
+    mode: displayMode,
+  });
 }
 
 function pauseTranslation(): void {
@@ -335,11 +363,25 @@ function disconnectFromPage(): void {
   pageId = undefined;
   taskId = undefined;
   taskStatus = "idle";
+  taskErrorCode = undefined;
+  downloadProgress = undefined;
   progress = emptyProgress();
   renderProgress();
 }
 
 function renderProgress(): void {
+  if (taskStatus === "preparing" && downloadProgress !== undefined) {
+    const percent = Math.round(downloadProgress * 100);
+    progressWrap.hidden = false;
+    progressElement.max = 100;
+    progressElement.value = percent;
+    progressLabel.textContent = `${percent}%`;
+    progressSummary.textContent = "正在下载 Chrome 本地语言资源…";
+    totalMetric.textContent = String(progress.total);
+    completedMetric.textContent = String(progress.completed);
+    failedMetric.textContent = String(progress.failed);
+    return;
+  }
   const handled = progress.completed + progress.failed + progress.skipped;
   progressWrap.hidden = progress.total === 0;
   progressElement.max = Math.max(progress.total, 1);
@@ -381,7 +423,12 @@ function renderStatusFromTask(): void {
       setStatus("正在发现当前页面中的可阅读正文…", "active");
       break;
     case "preparing":
-      setStatus("正在准备 Chrome 本地语言能力…", "active");
+      setStatus(
+        downloadProgress !== undefined
+          ? `正在下载 Chrome 本地语言资源（${Math.round(downloadProgress * 100)}%）…`
+          : "正在准备 Chrome 本地语言能力…",
+        "active",
+      );
       break;
     case "translating":
       setStatus("正在后台翻译当前页面，可以关闭控制面板。", "active");
@@ -396,7 +443,10 @@ function renderStatusFromTask(): void {
       setStatus("当前页面翻译完成。", "success");
       break;
     case "failed":
-      setStatus("翻译没有完成，请重试。", "error");
+      setStatus(
+        taskErrorCode ? errorCodeMessage(taskErrorCode) : "翻译没有完成，请重试。",
+        "error",
+      );
       break;
   }
 }

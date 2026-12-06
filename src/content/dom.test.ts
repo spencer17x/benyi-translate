@@ -5,6 +5,7 @@ import {
   applyTranslationColor,
   clearTranslationUi,
   MODE_ATTRIBUTE,
+  readSourceText,
   renderTaskNotice,
   renderTranslationNode,
   SOURCE_ATTRIBUTE,
@@ -32,14 +33,17 @@ describe("safe translation rendering", () => {
     expect(source.getAttribute(SOURCE_ATTRIBUTE)).toBe("segment-1");
   });
 
-  it("uses a valid list-item companion for list content", () => {
-    const dom = new JSDOM("<!doctype html><ol><li id='source'>First</li></ol>");
+  it("renders list-item translations inside the item without breaking ordered list numbering", () => {
+    const dom = new JSDOM("<!doctype html><ol><li id='source'>First</li><li>Second</li></ol>");
+    const list = dom.window.document.querySelector("ol") as HTMLOListElement;
     const source = dom.window.document.getElementById("source") as HTMLElement;
 
     const translation = renderTranslationNode(dom.window.document, source, "segment-1", "第一");
 
-    expect(translation.tagName).toBe("LI");
-    expect(translation.previousElementSibling).toBe(source);
+    expect(translation.tagName).toBe("DIV");
+    expect(translation.parentElement).toBe(source);
+    expect(list.children).toHaveLength(2);
+    expect(readSourceText(source)).toBe("First");
   });
 
   it("switches display mode and fully removes extension UI", () => {
@@ -77,6 +81,12 @@ describe("safe translation rendering", () => {
     expect(host?.id).toBe(TASK_NOTICE_ID);
     expect(host?.dataset.benyiRoot).toBe("task-notice");
     expect(taskNoticeText("translating", progress)).toBe("本译正在翻译 3 / 5");
+    expect(taskNoticeText("preparing", progress, { downloadProgress: 0.42 })).toBe(
+      "本译正在下载本地语言资源 42%",
+    );
+    expect(taskNoticeText("failed", progress, { errorMessage: "首版目前只支持英语网页" })).toBe(
+      "首版目前只支持英语网页",
+    );
     renderTaskNotice(dom.window.document, "idle", progress);
     expect(dom.window.document.getElementById(TASK_NOTICE_ID)).toBeNull();
   });

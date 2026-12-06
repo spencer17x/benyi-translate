@@ -1,0 +1,699 @@
+import { createId } from "../shared/id";
+import {
+  PROTOCOL_VERSION,
+  type DisplayMode,
+  type PageToPanelMessage,
+  type SegmentInput,
+  type TaskIdentity,
+  type TaskProgress,
+  type TaskStatus,
+} from "../shared/protocol";
+import { PANEL_COMMANDS, type PanelCommand } from "../shared/commands";
+import { hashText, isProbablyChinese, shouldSkipText } from "../shared/text";
+import { TranslationMemoryCache } from "./cache";
+import { preferredDeclaredLanguage } from "./candidates";
+import {
+  applyDisplayMode,
+  applyTranslationColor,
+  clearTranslationUi,
+  readSourceText,
+  renderTaskNotice,
+  renderTranslationNode,
+  SOURCE_ATTRIBUTE,
+  TASK_NOTICE_ID,
+} from "./dom";
+import {
+  errorCode,
+  isAbortError,
+  pageNoticeErrorMessage,
+  type PageTranslationEngine,
+} from "./engine";
+import {
+  createViewportTracker,
+  scanDocumentCandidates,
+  scanRootCandidates,
+  type ScannedCandidate,
+} from "./scanner";
+import { acceptsDynamicContent, translationToggleAction } from "./task-policy";
+
+const SAMPLE_LIMIT = 4_000;
+
+type SegmentStatus = "queued" | "sent" | "translated" | "failed" | "cancelled";
+
+type SegmentState = {
+  element: HTMLElement;
+  input: SegmentInput;
+  status: SegmentStatus;
+  translationNode?: HTMLElement;
+};
+
+type PageTask = {
+  taskId: string;
+  sourceLanguage: string;
+  targetLanguage: string;
+  status: TaskStatus;
+  mode: DisplayMode;
+  downloadProgress?: number;
+  errorCode?: string;
+  segments: Map<string, SegmentState>;
+};
+
+export type StartTaskOptions = {
+  tabId: number;
+  pageId: string;
+  taskId: string;
+  sourceLanguage: string;
+  targetLanguage: string;
+  mode: DisplayMode;
+};
+
+export type PageTaskControllerOptions = {
+  document: Document;
+  view: Window;
+  supportedSelector: string;
+  engine: PageTranslationEngine;
+  cache?: TranslationMemoryCache;
+  getTranslationColor?: () => string | undefined;
+  preferencesReady?: Promise<void>;
+  postToPanel?: (message: PageToPanelMessage) => void;
+};
+
+export class PageTaskController {
+  private pageId = createId();
+  private trustedTabId: number | undefined;
+  private activeTask: PageTask | undefined;
+  private segmentCounter = 0;
+  private taskNoticeTimer: number | undefined;
+  private translationController: AbortController | undefined;
+  private processing = false;
+  private dynamicInFlight = false;
+  private pendingDynamicRoots = new Set<Node>();
+  private readonly elementSegments = new WeakMap<HTMLElement, string>();
+  private readonly cache: TranslationMemoryCache;
+  private readonly viewport;
+
+  constructor(private readonly options: PageTaskControllerOptions) {
+    this.cache = options.cache ?? new TranslationMemoryCache();
+    this.viewport = createViewportTracker(options.view);
+  }
+
+  getPageId(): string {
+    return this.pageId;
+  }
+
+  getStatus(): TaskStatus {
+    return this.activeTask?.status ?? "idle";
+  }
+
+  getActiveTaskId(): string | undefined {
+    return this.activeTask?.taskId;
+  }
+
+  setTrustedTabId(tabId: number): void {
+    this.trustedTabId = tabId;
+  }
+
+  acceptsDynamicMutations(): boolean {
+    return this.activeTask !== undefined && acceptsDynamicContent(this.activeTask.status);
+  }
+
+  matchesActiveTask(message: TaskIdentity): boolean {
+    return (
+      this.activeTask !== undefined &&
+      this.trustedTabId === message.tabId &&
+      this.pageId === message.pageId &&
+      this.activeTask.taskId === message.taskId
+    );
+  }
+
+  isTrustedPageIdentity(tabId: number, pageId: string): boolean {
+    return this.trustedTabId !== undefined && tabId === this.trustedTabId && pageId === this.pageId;
+  }
+
+  async handlePageCommand(command: PanelCommand): Promise<void> {
+    if (this.trustedTabId === undefined) return;
+
+    switch (command) {
+      case PANEL_COMMANDS.translatePage:
+        if (translationToggleAction(this.activeTask?.status ?? "idle") === "start") {
+          await this.startTask({
+            tabId: this.trustedTabId,
+            pageId: this.pageId,
+            taskId: createId(),
+            sourceLanguage: "en",
+            targetLanguage: "zh",
+            mode: this.activeTask?.mode ?? "bilingual",
+          });
+        } else {
+          this.undoPage();
+        }
+        break;
+      case PANEL_COMMANDS.togglePause:
+        if (this.activeTask?.status === "translating") {
+          this.pauseActiveTask();
+        } else if (this.activeTask?.status === "paused") {
+          await this.resumeTask(this.identity());
+        }
+        break;
+      case PANEL_COMMANDS.cancelTranslation:
+        if (this.activeTask) this.cancelTask();
+        break;
+      case PANEL_COMMANDS.undoTranslation:
+        this.undoPage();
+        break;
+      case PANEL_COMMANDS.cycleDisplayMode:
+        if (this.activeTask) {
+          const modes: DisplayMode[] = ["original", "bilingual", "translation"];
+          const currentIndex = modes.indexOf(this.activeTask.mode);
+          const nextMode = modes[(currentIndex + 1) % modes.length] ?? "bilingual";
+          this.setDisplayMode(nextMode);
+        }
+        break;
+    }
+  }
+
+  async startTask(options: StartTaskOptions): Promise<void> {
+    await this.options.preferencesReady;
+    if (this.activeTask?.taskId !== options.taskId) this.undoPage(false);
+
+    this.activeTask = {
+      taskId: options.taskId,
+      sourceLanguage: options.sourceLanguage,
+      targetLanguage: options.targetLanguage,
+      status: "collecting",
+      mode: options.mode,
+      segments: new Map(),
+    };
+    applyDisplayMode(this.options.document, options.mode);
+    applyTranslationColor(this.options.document, this.options.getTranslationColor?.());
+    this.sendPageState();
+
+    const candidates = await scanDocumentCandidates(
+      this.options.document,
+      this.options.view,
+      this.options.supportedSelector,
+    );
+    if (!this.matchesActiveTask(options) || this.activeTask?.status !== "collecting") return;
+
+    this.reconcileCandidates(candidates, true);
+    if (this.activeTask.segments.size === 0) {
+      this.activeTask.status = "completed";
+      this.sendPageState();
+      return;
+    }
+
+    await this.prepareAndTranslate(options);
+  }
+
+  async resumeTask(message: TaskIdentity): Promise<void> {
+    if (!this.matchesActiveTask(message) || !this.activeTask) return;
+    this.activeTask.errorCode = undefined;
+    this.activeTask.downloadProgress = undefined;
+    this.activeTask.status = "collecting";
+    this.sendPageState();
+
+    const candidates = await scanDocumentCandidates(
+      this.options.document,
+      this.options.view,
+      this.options.supportedSelector,
+    );
+    if (!this.matchesActiveTask(message) || this.activeTask?.status !== "collecting") return;
+
+    this.reconcileCandidates(candidates, true);
+    for (const state of this.activeTask.segments.values()) {
+      if (state.status === "sent" || state.status === "cancelled") state.status = "queued";
+    }
+
+    await this.prepareAndTranslate(message);
+  }
+
+  pauseTask(message: TaskIdentity): void {
+    if (!this.matchesActiveTask(message)) return;
+    this.pauseActiveTask();
+  }
+
+  cancelTask(message?: TaskIdentity): void {
+    if (message && !this.matchesActiveTask(message)) return;
+    if (!this.activeTask) return;
+    this.activeTask.status = "cancelled";
+    this.activeTask.downloadProgress = undefined;
+    for (const state of this.activeTask.segments.values()) {
+      if (state.status === "queued" || state.status === "sent") state.status = "cancelled";
+    }
+    this.destroyModels();
+    this.sendPageState();
+  }
+
+  setDisplayMode(mode: DisplayMode, message?: TaskIdentity): void {
+    if (message && !this.matchesActiveTask(message)) return;
+    if (!this.activeTask) return;
+    this.activeTask.mode = mode;
+    applyDisplayMode(this.options.document, mode);
+    this.sendPageState();
+  }
+
+  undoPage(notify = true, message?: TaskIdentity): void {
+    if (message && !this.matchesActiveTask(message)) return;
+    this.destroyModels();
+    this.viewport.disconnect();
+    this.pendingDynamicRoots.clear();
+    if (this.activeTask) {
+      for (const state of this.activeTask.segments.values()) {
+        state.translationNode?.remove();
+        state.element.removeAttribute(SOURCE_ATTRIBUTE);
+      }
+    }
+    clearTranslationUi(this.options.document);
+    this.activeTask = undefined;
+    if (notify) this.sendPageState();
+  }
+
+  invalidateForNavigation(): void {
+    if (this.activeTask && this.trustedTabId !== undefined) {
+      this.sendTaskError("PAGE_NAVIGATED");
+    }
+    this.undoPage(false);
+    this.pageId = createId();
+    this.sendPageState();
+  }
+
+  async processDynamicRoots(roots: Iterable<Node>): Promise<void> {
+    for (const root of roots) this.pendingDynamicRoots.add(root);
+    if (this.dynamicInFlight) return;
+
+    this.dynamicInFlight = true;
+    try {
+      while (this.pendingDynamicRoots.size > 0) {
+        const task = this.activeTask;
+        if (!task || !acceptsDynamicContent(task.status)) {
+          this.pendingDynamicRoots.clear();
+          return;
+        }
+
+        const batch = Array.from(this.pendingDynamicRoots);
+        this.pendingDynamicRoots.clear();
+
+        const candidates = await scanRootCandidates(
+          batch,
+          this.options.view,
+          this.options.supportedSelector,
+        );
+        if (this.activeTask !== task || !acceptsDynamicContent(task.status)) return;
+
+        this.reconcileCandidates(candidates, true);
+        const hasQueued = Array.from(task.segments.values()).some(
+          (state) => state.status === "queued",
+        );
+        if (!hasQueued) {
+          this.sendPageState();
+          continue;
+        }
+
+        await this.prepareAndTranslate(this.identity());
+      }
+    } finally {
+      this.dynamicInFlight = false;
+    }
+  }
+
+  sendPageState(): void {
+    if (this.trustedTabId === undefined) return;
+    const message: PageToPanelMessage = this.activeTask
+      ? {
+          version: PROTOCOL_VERSION,
+          type: "PAGE_STATE",
+          tabId: this.trustedTabId,
+          pageId: this.pageId,
+          taskId: this.activeTask.taskId,
+          status: this.activeTask.status,
+          mode: this.activeTask.mode,
+          progress: getProgress(this.activeTask),
+          ...(this.activeTask.downloadProgress !== undefined
+            ? { downloadProgress: this.activeTask.downloadProgress }
+            : {}),
+          ...(this.activeTask.errorCode ? { errorCode: this.activeTask.errorCode } : {}),
+        }
+      : {
+          version: PROTOCOL_VERSION,
+          type: "PAGE_STATE",
+          tabId: this.trustedTabId,
+          pageId: this.pageId,
+          status: "idle",
+          mode: "bilingual",
+          progress: emptyProgress(),
+        };
+
+    this.options.postToPanel?.(message);
+    this.options.view.clearTimeout(this.taskNoticeTimer);
+    renderTaskNotice(this.options.document, message.status, message.progress, {
+      downloadProgress: message.downloadProgress,
+      errorMessage: message.errorCode ? pageNoticeErrorMessage(message.errorCode) : undefined,
+    });
+    if (message.status === "completed" || message.status === "cancelled") {
+      this.taskNoticeTimer = this.options.view.setTimeout(() => {
+        this.options.document.getElementById(TASK_NOTICE_ID)?.remove();
+      }, 2_400);
+    }
+  }
+
+  dispose(): void {
+    this.options.view.clearTimeout(this.taskNoticeTimer);
+    this.undoPage(false);
+  }
+
+  private pauseActiveTask(): void {
+    if (!this.activeTask || this.activeTask.status !== "translating") return;
+    this.activeTask.status = "paused";
+    this.translationController?.abort();
+    this.sendPageState();
+  }
+
+  private async prepareAndTranslate(message: TaskIdentity): Promise<void> {
+    if (!this.activeTask || !this.matchesActiveTask(message)) return;
+    const task = this.activeTask;
+
+    try {
+      if (!this.options.engine.hasTranslator()) {
+        task.status = "preparing";
+        task.downloadProgress = undefined;
+        this.sendPageState();
+
+        const states = Array.from(task.segments.values()).sort(
+          (left, right) => left.input.priority - right.input.priority,
+        );
+        const sourceSample = states
+          .map((state) => state.input.sourceText)
+          .join("\n")
+          .slice(0, SAMPLE_LIMIT);
+        const declaredLanguage = preferredDeclaredLanguage(
+          states.map((state) => state.element),
+          this.options.document.documentElement.lang || undefined,
+        );
+
+        let lastProgressReport = -1;
+        const approved = await this.options.engine.prepare({
+          sourceSample,
+          declaredLanguage,
+          onDownloadProgress: (loaded) => {
+            if (this.activeTask !== task || task.status !== "preparing") return;
+            const rounded = Math.round(loaded * 100);
+            if (rounded === lastProgressReport) return;
+            lastProgressReport = rounded;
+            task.downloadProgress = loaded;
+            this.sendPageState();
+          },
+        });
+        if (!this.matchesActiveTask(message) || this.activeTask?.status !== "preparing") return;
+
+        task.downloadProgress = undefined;
+        if (!approved) {
+          task.status = "completed";
+          this.destroyModels();
+          this.sendPageState();
+          return;
+        }
+      }
+
+      task.status = "translating";
+      this.sendPageState();
+      await this.processPendingSegments();
+    } catch (error) {
+      this.failActiveTask(error);
+    }
+  }
+
+  private reconcileCandidates(candidates: ScannedCandidate[], pruneDisconnected: boolean): void {
+    if (!this.activeTask) return;
+    const task = this.activeTask;
+
+    // Separate DOM reads (already completed in scanner) from DOM writes to avoid layout thrashing.
+    const toRender: Array<{ state: SegmentState; translatedText: string }> = [];
+
+    for (const candidate of candidates) {
+      const existingId = this.elementSegments.get(candidate.element);
+      const existing = existingId ? task.segments.get(existingId) : undefined;
+
+      if (existing) {
+        if (existing.input.contentHash !== candidate.contentHash) {
+          existing.translationNode?.remove();
+          existing.translationNode = undefined;
+          existing.input = this.createSegmentInput(existing.input.segmentId, candidate);
+          const cached = this.cache.get(existing.input);
+          if (cached) {
+            existing.status = "translated";
+            toRender.push({ state: existing, translatedText: cached });
+          } else {
+            existing.status = "queued";
+          }
+        }
+      } else {
+        const segmentId = `segment-${++this.segmentCounter}`;
+        const input = this.createSegmentInput(segmentId, candidate);
+        const cached = this.cache.get(input);
+        const state: SegmentState = {
+          element: candidate.element,
+          input,
+          status: cached ? "translated" : "queued",
+        };
+        task.segments.set(segmentId, state);
+        this.elementSegments.set(candidate.element, segmentId);
+        this.viewport.observe(candidate.element);
+        if (cached) toRender.push({ state, translatedText: cached });
+      }
+    }
+
+    for (const item of toRender) {
+      this.renderTranslation(item.state, item.translatedText);
+    }
+
+    if (pruneDisconnected) {
+      for (const [segmentId, state] of task.segments) {
+        if (state.element.isConnected) continue;
+        this.removeSegment(segmentId, state);
+      }
+    }
+  }
+
+  private async processPendingSegments(): Promise<void> {
+    if (
+      this.processing ||
+      !this.activeTask ||
+      this.activeTask.status !== "translating" ||
+      !this.options.engine.hasTranslator()
+    ) {
+      return;
+    }
+
+    this.processing = true;
+    try {
+      while (this.activeTask?.status === "translating") {
+        const state = this.selectNextQueuedSegment(this.activeTask);
+        if (!state) break;
+
+        state.status = "sent";
+        const controller = new AbortController();
+        this.translationController = controller;
+        const expectedHash = state.input.contentHash;
+        const expectedSegmentId = state.input.segmentId;
+
+        try {
+          const translatedText = await this.options.engine.translate(
+            state.input.sourceText,
+            controller.signal,
+          );
+          this.applySegmentOutcome(expectedSegmentId, expectedHash, {
+            status: "translated",
+            translatedText,
+          });
+        } catch (error) {
+          if (isAbortError(error)) {
+            if (state.status === "sent") state.status = "queued";
+            break;
+          }
+          this.applySegmentOutcome(expectedSegmentId, expectedHash, { status: "failed" });
+        } finally {
+          if (this.translationController === controller) this.translationController = undefined;
+        }
+      }
+
+      if (
+        this.activeTask?.status === "translating" &&
+        !Array.from(this.activeTask.segments.values()).some(
+          (state) => state.status === "queued" || state.status === "sent",
+        )
+      ) {
+        this.activeTask.status = "completed";
+        this.destroyModels();
+        this.sendPageState();
+      }
+    } finally {
+      this.processing = false;
+    }
+  }
+
+  private selectNextQueuedSegment(task: PageTask): SegmentState | undefined {
+    let bestVisible: SegmentState | undefined;
+    let bestOther: SegmentState | undefined;
+
+    for (const state of task.segments.values()) {
+      if (state.status !== "queued") continue;
+      if (this.viewport.isVisible(state.element)) {
+        if (!bestVisible || state.input.priority < bestVisible.input.priority) {
+          bestVisible = state;
+        }
+      } else if (!bestOther || state.input.priority < bestOther.input.priority) {
+        bestOther = state;
+      }
+    }
+
+    return bestVisible ?? bestOther;
+  }
+
+  private applySegmentOutcome(
+    segmentId: string,
+    expectedHash: string,
+    outcome: { status: "translated"; translatedText: string } | { status: "failed" },
+  ): void {
+    if (!this.activeTask || this.activeTask.status !== "translating") return;
+
+    const state = this.activeTask.segments.get(segmentId);
+    if (!state || state.input.contentHash !== expectedHash) return;
+
+    if (!state.element.isConnected) {
+      this.removeSegment(segmentId, state);
+      this.sendProgress();
+      return;
+    }
+
+    const currentText = readSourceText(state.element);
+    const currentHash = hashText(currentText);
+    if (currentHash !== expectedHash) {
+      state.translationNode?.remove();
+      state.translationNode = undefined;
+      if (shouldSkipText(currentText) || isProbablyChinese(currentText)) {
+        this.removeSegment(segmentId, state);
+      } else {
+        state.input = {
+          ...state.input,
+          sourceText: currentText,
+          contentHash: currentHash,
+        };
+        const cached = this.cache.get(state.input);
+        if (cached) {
+          this.renderTranslation(state, cached);
+          state.status = "translated";
+        } else {
+          state.status = "queued";
+        }
+      }
+      this.sendProgress();
+      return;
+    }
+
+    if (outcome.status === "translated") {
+      this.renderTranslation(state, outcome.translatedText);
+      this.cache.set(state.input, outcome.translatedText);
+      state.status = "translated";
+    } else {
+      state.status = "failed";
+    }
+
+    this.sendProgress();
+  }
+
+  private createSegmentInput(segmentId: string, candidate: ScannedCandidate): SegmentInput {
+    if (!this.activeTask) throw new Error("No active page task");
+    return {
+      segmentId,
+      sourceText: candidate.sourceText,
+      contentHash: candidate.contentHash,
+      sourceLanguage: this.activeTask.sourceLanguage,
+      targetLanguage: this.activeTask.targetLanguage,
+      priority: candidate.priority,
+    };
+  }
+
+  private renderTranslation(state: SegmentState, translatedText: string): void {
+    state.translationNode?.remove();
+    state.translationNode = renderTranslationNode(
+      this.options.document,
+      state.element,
+      state.input.segmentId,
+      translatedText,
+    );
+  }
+
+  private removeSegment(segmentId: string, state: SegmentState): void {
+    this.viewport.unobserve(state.element);
+    state.translationNode?.remove();
+    state.translationNode = undefined;
+    state.element.removeAttribute(SOURCE_ATTRIBUTE);
+    this.activeTask?.segments.delete(segmentId);
+  }
+
+  private failActiveTask(error: unknown): void {
+    if (!this.activeTask || isAbortError(error)) return;
+    const code = errorCode(error);
+    this.activeTask.status = "failed";
+    this.activeTask.downloadProgress = undefined;
+    this.activeTask.errorCode = code;
+    this.sendTaskError(code);
+    this.destroyModels();
+    this.sendPageState();
+  }
+
+  private destroyModels(): void {
+    this.translationController?.abort();
+    this.translationController = undefined;
+    this.options.engine.destroy();
+  }
+
+  private sendProgress(): void {
+    if (!this.activeTask || this.trustedTabId === undefined) return;
+    const progress = getProgress(this.activeTask);
+    this.options.postToPanel?.({
+      version: PROTOCOL_VERSION,
+      type: "TASK_PROGRESS",
+      ...this.identity(),
+      progress,
+    });
+    renderTaskNotice(this.options.document, this.activeTask.status, progress);
+  }
+
+  private sendTaskError(code: string): void {
+    if (!this.activeTask || this.trustedTabId === undefined) return;
+    this.options.postToPanel?.({
+      version: PROTOCOL_VERSION,
+      type: "TASK_ERROR",
+      ...this.identity(),
+      errorCode: code,
+    });
+  }
+
+  private identity(): TaskIdentity {
+    if (!this.activeTask || this.trustedTabId === undefined) {
+      throw new Error("No active task identity");
+    }
+    return {
+      tabId: this.trustedTabId,
+      pageId: this.pageId,
+      taskId: this.activeTask.taskId,
+    };
+  }
+}
+
+function getProgress(task: PageTask): TaskProgress {
+  let completed = 0;
+  let failed = 0;
+  let skipped = 0;
+  for (const state of task.segments.values()) {
+    if (state.status === "translated") completed += 1;
+    if (state.status === "failed") failed += 1;
+    if (state.status === "cancelled") skipped += 1;
+  }
+  return { total: task.segments.size, completed, failed, skipped };
+}
+
+function emptyProgress(): TaskProgress {
+  return { total: 0, completed: 0, failed: 0, skipped: 0 };
+}

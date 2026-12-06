@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  isActionReadyMessage,
   isPageToPanelMessage,
   isPanelToPageMessage,
   isSelectionTranslateMessage,
@@ -9,15 +8,6 @@ import {
 } from "./protocol";
 
 describe("protocol validation", () => {
-  it("accepts an action-ready notification with a valid tab id", () => {
-    expect(
-      isActionReadyMessage({ version: PROTOCOL_VERSION, type: "ACTION_READY", tabId: 7 }),
-    ).toBe(true);
-    expect(
-      isActionReadyMessage({ version: PROTOCOL_VERSION, type: "ACTION_READY", tabId: -1 }),
-    ).toBe(false);
-  });
-
   it("accepts selection translation requests and rejects malformed text", () => {
     expect(
       isSelectionTranslateMessage({
@@ -60,30 +50,6 @@ describe("protocol validation", () => {
     ).toBe(false);
   });
 
-  it("rejects oversized page batches", () => {
-    expect(
-      isPageToPanelMessage({
-        version: PROTOCOL_VERSION,
-        type: "PAGE_SEGMENTS",
-        tabId: 1,
-        pageId: "page",
-        taskId: "task",
-        batchId: "batch",
-        done: true,
-        segments: [
-          {
-            segmentId: "segment",
-            sourceText: "x".repeat(32_001),
-            contentHash: "hash",
-            sourceLanguage: "en",
-            targetLanguage: "zh",
-            priority: 0,
-          },
-        ],
-      }),
-    ).toBe(false);
-  });
-
   it("rejects progress counts that exceed the task total", () => {
     expect(
       isPageToPanelMessage({
@@ -98,23 +64,55 @@ describe("protocol validation", () => {
     ).toBe(false);
   });
 
-  it("rejects translated output that exceeds the message limit", () => {
+  it("accepts PAGE_STATE with bounded downloadProgress and errorCode, and rejects invalid values", () => {
     expect(
-      isPanelToPageMessage({
+      isPageToPanelMessage({
         version: PROTOCOL_VERSION,
-        type: "TRANSLATION_RESULT",
+        type: "PAGE_STATE",
         tabId: 1,
         pageId: "page",
         taskId: "task",
-        batchId: "batch",
-        results: [
-          {
-            segmentId: "segment",
-            contentHash: "hash",
-            status: "translated",
-            translatedText: "x".repeat(64_001),
-          },
-        ],
+        status: "preparing",
+        mode: "bilingual",
+        progress: { total: 2, completed: 0, failed: 0, skipped: 0 },
+        downloadProgress: 0.5,
+      }),
+    ).toBe(true);
+    expect(
+      isPageToPanelMessage({
+        version: PROTOCOL_VERSION,
+        type: "PAGE_STATE",
+        tabId: 1,
+        pageId: "page",
+        status: "preparing",
+        mode: "bilingual",
+        progress: { total: 0, completed: 0, failed: 0, skipped: 0 },
+        downloadProgress: 1.5,
+      }),
+    ).toBe(false);
+    expect(
+      isPageToPanelMessage({
+        version: PROTOCOL_VERSION,
+        type: "PAGE_STATE",
+        tabId: 1,
+        pageId: "page",
+        taskId: "task",
+        status: "failed",
+        mode: "bilingual",
+        progress: { total: 1, completed: 0, failed: 1, skipped: 0 },
+        errorCode: "API_UNSUPPORTED",
+      }),
+    ).toBe(true);
+    expect(
+      isPageToPanelMessage({
+        version: PROTOCOL_VERSION,
+        type: "PAGE_STATE",
+        tabId: 1,
+        pageId: "page",
+        status: "failed",
+        mode: "bilingual",
+        progress: { total: 0, completed: 0, failed: 0, skipped: 0 },
+        errorCode: "E".repeat(101),
       }),
     ).toBe(false);
   });

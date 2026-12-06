@@ -1,5 +1,3 @@
-import { MAX_BATCH_CHARACTERS, MAX_BATCH_SEGMENTS, type SegmentInput } from "./protocol";
-
 const URL_ONLY = /^(?:https?:\/\/|www\.)\S+$/i;
 const NO_LETTERS_OR_NUMBERS = /^[\s\p{P}\p{S}]+$/u;
 
@@ -22,15 +20,19 @@ export function isProbablyChinese(value: string): boolean {
 }
 
 export function hashText(value: string): string {
-  let hash = 0x811c9dc5;
+  let primary = 0x811c9dc5;
+  let secondary = 0x050c5d1f;
   const normalized = normalizeText(value);
 
   for (let index = 0; index < normalized.length; index += 1) {
-    hash ^= normalized.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
+    const code = normalized.charCodeAt(index);
+    primary ^= code;
+    primary = Math.imul(primary, 0x01000193);
+    secondary ^= code + index;
+    secondary = Math.imul(secondary, 0x27d4eb2d);
   }
 
-  return (hash >>> 0).toString(16).padStart(8, "0");
+  return `${(primary >>> 0).toString(16).padStart(8, "0")}${(secondary >>> 0).toString(16).padStart(8, "0")}`;
 }
 
 export function splitText(value: string, maxLength = 1_200): string[] {
@@ -54,30 +56,6 @@ export function splitText(value: string, maxLength = 1_200): string[] {
 
   if (remainder) chunks.push(remainder);
   return chunks;
-}
-
-export function batchSegments(segments: SegmentInput[]): SegmentInput[][] {
-  const batches: SegmentInput[][] = [];
-  let current: SegmentInput[] = [];
-  let characterCount = 0;
-
-  for (const segment of segments) {
-    const exceedsLimit =
-      current.length >= MAX_BATCH_SEGMENTS ||
-      characterCount + segment.sourceText.length > MAX_BATCH_CHARACTERS;
-
-    if (current.length > 0 && exceedsLimit) {
-      batches.push(current);
-      current = [];
-      characterCount = 0;
-    }
-
-    current.push(segment);
-    characterCount += segment.sourceText.length;
-  }
-
-  if (current.length > 0) batches.push(current);
-  return batches;
 }
 
 function findCutIndex(value: string, minimum: number, maximum: number): number {

@@ -90,7 +90,8 @@ export function initializeSelectionTranslation(
     closePopover();
   };
 
-  const closeOnViewportChange = (): void => {
+  const closeOnViewportChange = (event: Event): void => {
+    if (event.type === "scroll" && event.composedPath().includes(ui.host)) return;
     closePopover();
   };
 
@@ -227,6 +228,7 @@ export function initializeSelectionTranslation(
     document.removeEventListener("keyup", handleKeyUp, true);
     view.removeEventListener("scroll", closeOnViewportChange, true);
     view.removeEventListener("resize", closeOnViewportChange);
+    view.removeEventListener("pagehide", dispose);
     ui.destroy();
   }
 

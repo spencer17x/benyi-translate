@@ -1,3 +1,4 @@
+import { normalizeText } from "../shared/text";
 import type { DisplayMode, TaskProgress, TaskStatus } from "../shared/protocol";
 import {
   DEFAULT_DARK_TRANSLATION_COLOR,
@@ -10,6 +11,17 @@ export const SOURCE_ATTRIBUTE = "data-benyi-source";
 export const MODE_ATTRIBUTE = "data-benyi-mode";
 export const TASK_NOTICE_ID = "benyi-task-notice";
 
+const noticeTargets = new WeakMap<HTMLElement, HTMLElement>();
+
+export function readSourceText(element: HTMLElement): string {
+  const hasNestedTranslation = element.querySelector("[data-benyi-translation]") !== null;
+  if (!hasNestedTranslation) return normalizeText(element.innerText ?? element.textContent ?? "");
+
+  const clone = element.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll("[data-benyi-translation]").forEach((node) => node.remove());
+  return normalizeText(clone.innerText ?? clone.textContent ?? "");
+}
+
 export function renderTranslationNode(
   document: Document,
   sourceElement: HTMLElement,
@@ -17,8 +29,7 @@ export function renderTranslationNode(
   translatedText: string,
 ): HTMLElement {
   ensureTranslationStyle(document);
-  const translation =
-    sourceElement.tagName === "LI" ? document.createElement("li") : document.createElement("div");
+  const translation = document.createElement("div");
   translation.dataset.benyiTranslation = "true";
   translation.dataset.benyiSegment = segmentId;
   translation.className = "benyi-translation";
@@ -26,7 +37,11 @@ export function renderTranslationNode(
   translation.setAttribute("aria-label", "本译译文");
   translation.textContent = translatedText;
   sourceElement.setAttribute(SOURCE_ATTRIBUTE, segmentId);
-  sourceElement.insertAdjacentElement("afterend", translation);
+  if (sourceElement.tagName === "LI") {
+    sourceElement.append(translation);
+  } else {
+    sourceElement.insertAdjacentElement("afterend", translation);
+  }
   return translation;
 }
 
@@ -57,6 +72,7 @@ export function renderTaskNotice(
   document: Document,
   status: TaskStatus,
   progress: TaskProgress,
+  detail?: { downloadProgress?: number; errorMessage?: string },
 ): HTMLElement | undefined {
   if (status === "idle") {
     document.getElementById(TASK_NOTICE_ID)?.remove();
@@ -101,23 +117,39 @@ export function renderTaskNotice(
     notice.setAttribute("role", "status");
     notice.setAttribute("aria-live", "polite");
     shadow.append(style, notice);
-    (host as HTMLElement & { __benyiNotice?: HTMLElement }).__benyiNotice = notice;
+    noticeTargets.set(host, notice);
     (document.body ?? document.documentElement).append(host);
   }
 
-  const target = (host as HTMLElement & { __benyiNotice?: HTMLElement }).__benyiNotice;
-  if (target) updateTaskNotice(target, status, progress);
+  const target = noticeTargets.get(host);
+  if (target) updateTaskNotice(target, status, progress, detail);
   return host;
 }
 
-function updateTaskNotice(target: HTMLElement, status: TaskStatus, progress: TaskProgress): void {
-  target.textContent = taskNoticeText(status, progress);
+function updateTaskNotice(
+  target: HTMLElement,
+  status: TaskStatus,
+  progress: TaskProgress,
+  detail?: { downloadProgress?: number; errorMessage?: string },
+): void {
+  target.textContent = taskNoticeText(status, progress, detail);
   target.dataset.tone =
     status === "completed" ? "success" : status === "failed" ? "error" : "active";
 }
 
-export function taskNoticeText(status: TaskStatus, progress: TaskProgress): string {
+export function taskNoticeText(
+  status: TaskStatus,
+  progress: TaskProgress,
+  detail?: { downloadProgress?: number; errorMessage?: string },
+): string {
   const handled = progress.completed + progress.failed + progress.skipped;
+  if (status === "preparing" && typeof detail?.downloadProgress === "number") {
+    const percent = Math.round(Math.min(Math.max(detail.downloadProgress, 0), 1) * 100);
+    return `本译正在下载本地语言资源 ${percent}%`;
+  }
+  if (status === "failed" && detail?.errorMessage) {
+    return detail.errorMessage;
+  }
   return status === "collecting" || status === "preparing"
     ? "本译正在准备本地翻译…"
     : status === "translating"
@@ -156,9 +188,11 @@ export function ensureTranslationStyle(document: Document, customColor?: string)
       text-align: inherit !important;
       white-space: pre-wrap !important;
     }
-    li[data-benyi-translation] { list-style: none !important; }
     html[data-benyi-mode="original"] [data-benyi-translation] { display: none !important; }
-    html[data-benyi-mode="translation"] [data-benyi-source] { display: none !important; }
+    html[data-benyi-mode="translation"] [data-benyi-source]:not(li) { display: none !important; }
+    html[data-benyi-mode="translation"] li[data-benyi-source] { font-size: 0 !important; line-height: 0 !important; }
+    html[data-benyi-mode="translation"] li[data-benyi-source] > :not([data-benyi-translation]) { display: none !important; }
+    html[data-benyi-mode="translation"] li[data-benyi-source] > [data-benyi-translation] { font-size: 1rem !important; line-height: 1.65 !important; }
     @media (prefers-color-scheme: dark) {
       [data-benyi-translation] { color: ${darkColor} !important; }
     }

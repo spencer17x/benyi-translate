@@ -57,9 +57,38 @@ describe("observePageNavigation", () => {
 
     expect(onNavigate).not.toHaveBeenCalled();
   });
+  it("uses the native Navigation API without polling when available", () => {
+    vi.useFakeTimers();
+    const navigationApi = new EventTarget();
+    const setIntervalSpy = vi.fn();
+    const testWindow = createTestWindow("https://example.com/start", {
+      navigation: navigationApi,
+      setInterval: setIntervalSpy,
+    });
+    const onNavigate = vi.fn();
+    const observer = observePageNavigation(testWindow.view, onNavigate, 250);
+
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+
+    testWindow.navigate("https://example.com/spa-route");
+    navigationApi.dispatchEvent(new Event("currententrychange"));
+
+    expect(onNavigate).toHaveBeenCalledWith({
+      previousUrl: "https://example.com/start",
+      currentUrl: "https://example.com/spa-route",
+    });
+
+    observer.dispose();
+    testWindow.navigate("https://example.com/after-dispose");
+    navigationApi.dispatchEvent(new Event("currententrychange"));
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+  });
 });
 
-function createTestWindow(initialUrl: string): NavigationTestWindow {
+function createTestWindow(
+  initialUrl: string,
+  options?: { navigation?: EventTarget; setInterval?: (...args: unknown[]) => number },
+): NavigationTestWindow {
   let currentUrl = initialUrl;
   const listeners = new Map<string, Set<EventListener>>();
   const view = {
@@ -68,6 +97,7 @@ function createTestWindow(initialUrl: string): NavigationTestWindow {
         return currentUrl;
       },
     },
+    ...(options?.navigation ? { navigation: options.navigation } : {}),
     addEventListener(type: string, listener: EventListener) {
       const registered = listeners.get(type) ?? new Set<EventListener>();
       registered.add(listener);
@@ -77,6 +107,7 @@ function createTestWindow(initialUrl: string): NavigationTestWindow {
       listeners.get(type)?.delete(listener);
     },
     setInterval(handler: TimerHandler, timeout?: number) {
+      if (options?.setInterval) return options.setInterval(handler, timeout);
       return globalThis.setInterval(handler, timeout) as unknown as number;
     },
     clearInterval(timer: number) {

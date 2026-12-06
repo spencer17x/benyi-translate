@@ -1,13 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_BATCH_CHARACTERS, MAX_BATCH_SEGMENTS, type SegmentInput } from "./protocol";
-import {
-  batchSegments,
-  hashText,
-  isProbablyChinese,
-  normalizeText,
-  shouldSkipText,
-  splitText,
-} from "./text";
+import { hashText, isProbablyChinese, normalizeText, shouldSkipText, splitText } from "./text";
 
 describe("normalizeText", () => {
   it("collapses whitespace without changing visible source text elsewhere", () => {
@@ -26,8 +18,10 @@ describe("shouldSkipText", () => {
 });
 
 describe("hashText", () => {
-  it("is stable across equivalent whitespace", () => {
-    expect(hashText("Hello   world")).toBe(hashText(" Hello world "));
+  it("is stable across equivalent whitespace and produces a 64-bit hex digest", () => {
+    const hash = hashText("Hello   world");
+    expect(hash).toBe(hashText(" Hello world "));
+    expect(hash).toMatch(/^[0-9a-f]{16}$/);
   });
 
   it("changes when the text changes", () => {
@@ -62,36 +56,3 @@ describe("splitText", () => {
     expect(splitText("   ")).toEqual([]);
   });
 });
-
-describe("batchSegments", () => {
-  it("respects segment and character limits", () => {
-    const segments = Array.from({ length: MAX_BATCH_SEGMENTS + 1 }, (_, index) =>
-      createSegment(String(index), "x".repeat(10)),
-    );
-    const batches = batchSegments(segments);
-
-    expect(batches).toHaveLength(2);
-    expect(batches[0]).toHaveLength(MAX_BATCH_SEGMENTS);
-    expect(batches[1]).toHaveLength(1);
-  });
-
-  it("starts a new batch before crossing the character limit", () => {
-    const segments = [
-      createSegment("1", "x".repeat(MAX_BATCH_CHARACTERS - 1)),
-      createSegment("2", "xx"),
-    ];
-
-    expect(batchSegments(segments)).toHaveLength(2);
-  });
-});
-
-function createSegment(segmentId: string, sourceText: string): SegmentInput {
-  return {
-    segmentId,
-    sourceText,
-    contentHash: hashText(sourceText),
-    sourceLanguage: "en",
-    targetLanguage: "zh",
-    priority: 0,
-  };
-}
