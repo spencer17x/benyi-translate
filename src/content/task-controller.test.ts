@@ -4,6 +4,7 @@ import type { PageToPanelMessage } from "../shared/protocol";
 import { SEMANTIC_TEXT_SELECTOR } from "./candidates";
 import type { PageTranslationEngine } from "./engine";
 import { PageTranslationError } from "./engine";
+import { TASK_NOTICE_ID } from "./dom";
 import { PageTaskController } from "./task-controller";
 
 function setupDom(html: string) {
@@ -227,6 +228,141 @@ describe("PageTaskController", () => {
     expect(controller.getPageId()).not.toBe(previousPageId);
     expect(controller.getStatus()).toBe("idle");
     expect(document.querySelectorAll("[data-benyi-translation]")).toHaveLength(0);
+    controller.dispose();
+  });
+  it("keeps a cancelled task cancelled when model preparation fails afterwards", async () => {
+    const { document, view } = setupDom("<p>Hello world.</p>");
+    const messages: PageToPanelMessage[] = [];
+    let failPrepare: ((error: unknown) => void) | undefined;
+    const engine = createFakeEngine({
+      prepare: () => new Promise((_resolve, reject) => (failPrepare = reject)),
+    });
+    const controller = new PageTaskController({
+      document,
+      view,
+      supportedSelector: SEMANTIC_TEXT_SELECTOR,
+      engine,
+      postToPanel: (message) => messages.push(message),
+    });
+    controller.setTrustedTabId(1);
+    const identity = { tabId: 1, pageId: controller.getPageId(), taskId: "task-cancel" };
+
+    const starting = controller.startTask({
+      ...identity,
+      sourceLanguage: "en",
+      targetLanguage: "zh",
+      mode: "bilingual",
+    });
+    await vi.waitFor(() => expect(failPrepare).toBeDefined());
+    controller.cancelTask(identity);
+    failPrepare?.(new TypeError("late failure"));
+    await starting;
+
+    expect(controller.getStatus()).toBe("cancelled");
+    expect(messages.some((message) => message.type === "TASK_ERROR")).toBe(false);
+    controller.dispose();
+  });
+
+  it("does not fail a newer task when a replaced task's preparation fails", async () => {
+    const { document, view } = setupDom("<p>Hello world.</p>");
+    let prepareCalls = 0;
+    let failFirst: ((error: unknown) => void) | undefined;
+    const engine = createFakeEngine({
+      prepare: () => {
+        prepareCalls += 1;
+        if (prepareCalls === 1) return new Promise((_resolve, reject) => (failFirst = reject));
+        return Promise.resolve(true);
+      },
+    });
+    const controller = new PageTaskController({
+      document,
+      view,
+      supportedSelector: SEMANTIC_TEXT_SELECTOR,
+      engine,
+    });
+    controller.setTrustedTabId(1);
+    const base = {
+      tabId: 1,
+      pageId: controller.getPageId(),
+      sourceLanguage: "en",
+      targetLanguage: "zh",
+      mode: "bilingual" as const,
+    };
+
+    const first = controller.startTask({ ...base, taskId: "task-old" });
+    await vi.waitFor(() => expect(failFirst).toBeDefined());
+    await controller.startTask({ ...base, taskId: "task-new" });
+    failFirst?.(new TypeError("late failure"));
+    await first;
+
+    expect(controller.getActiveTaskId()).toBe("task-new");
+    expect(controller.getStatus()).toBe("completed");
+    controller.dispose();
+  });
+
+  it("skips pages already in the target language without re-preparing on mutations", async () => {
+    const { document, view, markVisible } = setupDom("<p>Hello world.</p>");
+    const messages: PageToPanelMessage[] = [];
+    const prepare = vi.fn(async () => false);
+    const controller = new PageTaskController({
+      document,
+      view,
+      supportedSelector: SEMANTIC_TEXT_SELECTOR,
+      engine: createFakeEngine({ prepare }),
+      postToPanel: (message) => messages.push(message),
+    });
+    controller.setTrustedTabId(1);
+
+    await controller.startTask({
+      tabId: 1,
+      pageId: controller.getPageId(),
+      taskId: "task-zh",
+      sourceLanguage: "en",
+      targetLanguage: "zh",
+      mode: "bilingual",
+    });
+
+    expect(controller.getStatus()).toBe("completed");
+    expect(controller.acceptsDynamicMutations()).toBe(false);
+    const lastState = [...messages].reverse().find((message) => message.type === "PAGE_STATE");
+    expect(lastState).toMatchObject({ progress: { total: 1, completed: 0, skipped: 1 } });
+
+    const added = document.createElement("p");
+    added.textContent = "Another paragraph.";
+    document.body.append(added);
+    markVisible(document.body);
+    await controller.processDynamicRoots([added]);
+
+    expect(prepare).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
+  it("does not re-show the completion notice for mutations without new segments", async () => {
+    const { document, view } = setupDom("<p id='p1'>First paragraph.</p><div id='ad'></div>");
+    const controller = new PageTaskController({
+      document,
+      view,
+      supportedSelector: SEMANTIC_TEXT_SELECTOR,
+      engine: createFakeEngine(),
+    });
+    controller.setTrustedTabId(1);
+
+    await controller.startTask({
+      tabId: 1,
+      pageId: controller.getPageId(),
+      taskId: "task-notice",
+      sourceLanguage: "en",
+      targetLanguage: "zh",
+      mode: "bilingual",
+    });
+    expect(controller.getStatus()).toBe("completed");
+    document.getElementById(TASK_NOTICE_ID)?.remove();
+
+    const ad = document.getElementById("ad") as HTMLElement;
+    ad.append(document.createElement("span"));
+    await controller.processDynamicRoots([ad]);
+
+    expect(document.getElementById(TASK_NOTICE_ID)).toBeNull();
     controller.dispose();
   });
 });

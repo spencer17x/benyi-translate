@@ -55,6 +55,8 @@ type PageTask = {
   mode: DisplayMode;
   downloadProgress?: number;
   errorCode?: string;
+  /** Set when the page is already in the target language; dynamic content is then ignored. */
+  sourceMatchesTarget?: boolean;
   segments: Map<string, SegmentState>;
 };
 
@@ -114,7 +116,7 @@ export class PageTaskController {
   }
 
   acceptsDynamicMutations(): boolean {
-    return this.activeTask !== undefined && acceptsDynamicContent(this.activeTask.status);
+    return this.activeTask !== undefined && taskAcceptsDynamicContent(this.activeTask);
   }
 
   matchesActiveTask(message: TaskIdentity): boolean {
@@ -285,7 +287,7 @@ export class PageTaskController {
     try {
       while (this.pendingDynamicRoots.size > 0) {
         const task = this.activeTask;
-        if (!task || !acceptsDynamicContent(task.status)) {
+        if (!task || !taskAcceptsDynamicContent(task)) {
           this.pendingDynamicRoots.clear();
           return;
         }
@@ -298,14 +300,15 @@ export class PageTaskController {
           this.options.view,
           this.options.supportedSelector,
         );
-        if (this.activeTask !== task || !acceptsDynamicContent(task.status)) return;
+        if (this.activeTask !== task || !taskAcceptsDynamicContent(task)) return;
 
         this.reconcileCandidates(candidates, true);
         const hasQueued = Array.from(task.segments.values()).some(
           (state) => state.status === "queued",
         );
         if (!hasQueued) {
-          this.sendPageState();
+          // Keep the panel's counts current without re-showing the page notice on every mutation.
+          this.sendPageState({ renderNotice: false });
           continue;
         }
 
@@ -316,7 +319,7 @@ export class PageTaskController {
     }
   }
 
-  sendPageState(): void {
+  sendPageState(options: { renderNotice?: boolean } = {}): void {
     if (this.trustedTabId === undefined) return;
     const message: PageToPanelMessage = this.activeTask
       ? {
@@ -344,6 +347,7 @@ export class PageTaskController {
         };
 
     this.options.postToPanel?.(message);
+    if (options.renderNotice === false) return;
     this.options.view.clearTimeout(this.taskNoticeTimer);
     renderTaskNotice(this.options.document, message.status, message.progress, {
       downloadProgress: message.downloadProgress,
@@ -407,6 +411,12 @@ export class PageTaskController {
 
         task.downloadProgress = undefined;
         if (!approved) {
+          // Already in the target language: skip collected segments instead of leaving them
+          // queued, which would make every later mutation prepare the models again.
+          task.sourceMatchesTarget = true;
+          for (const state of task.segments.values()) {
+            if (state.status === "queued") state.status = "cancelled";
+          }
           task.status = "completed";
           this.destroyModels();
           this.sendPageState();
@@ -418,7 +428,7 @@ export class PageTaskController {
       this.sendPageState();
       await this.processPendingSegments();
     } catch (error) {
-      this.failActiveTask(error);
+      this.failTask(task, error);
     }
   }
 
@@ -631,12 +641,13 @@ export class PageTaskController {
     this.activeTask?.segments.delete(segmentId);
   }
 
-  private failActiveTask(error: unknown): void {
-    if (!this.activeTask || isAbortError(error)) return;
+  private failTask(task: PageTask, error: unknown): void {
+    // Ignore late failures from a task that was replaced, undone or already cancelled.
+    if (this.activeTask !== task || task.status === "cancelled" || isAbortError(error)) return;
     const code = errorCode(error);
-    this.activeTask.status = "failed";
-    this.activeTask.downloadProgress = undefined;
-    this.activeTask.errorCode = code;
+    task.status = "failed";
+    task.downloadProgress = undefined;
+    task.errorCode = code;
     this.sendTaskError(code);
     this.destroyModels();
     this.sendPageState();
@@ -680,6 +691,10 @@ export class PageTaskController {
       taskId: this.activeTask.taskId,
     };
   }
+}
+
+function taskAcceptsDynamicContent(task: PageTask): boolean {
+  return !task.sourceMatchesTarget && acceptsDynamicContent(task.status);
 }
 
 function getProgress(task: PageTask): TaskProgress {

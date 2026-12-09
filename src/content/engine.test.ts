@@ -52,6 +52,49 @@ describe("PageTranslationEngine", () => {
     expect(destroyTranslator).toHaveBeenCalledTimes(1);
   });
 
+  it("aborts cleanly when destroyed while language detection is pending", async () => {
+    const destroyTranslator = vi.fn();
+    const destroyDetector = vi.fn();
+    let detectStarted: (() => void) | undefined;
+    const detecting = new Promise<void>((resolve) => (detectStarted = resolve));
+    let rejectDetect: ((error: unknown) => void) | undefined;
+
+    const engine = createPageTranslationEngine({
+      Translator: {
+        availability: vi.fn(async () => "available"),
+        create: vi.fn(
+          async () =>
+            ({
+              translate: vi.fn(async (input: string) => input),
+              destroy: destroyTranslator,
+            }) as unknown as Translator,
+        ),
+      } as unknown as typeof Translator,
+      LanguageDetector: {
+        create: vi.fn(async () => ({
+          detect: vi.fn(
+            () =>
+              new Promise((_resolve, reject) => {
+                rejectDetect = reject;
+                detectStarted?.();
+              }),
+          ),
+          destroy: destroyDetector,
+        })),
+      } as unknown as typeof LanguageDetector,
+    });
+
+    const preparing = engine.prepare({ sourceSample: "Hello world" });
+    await detecting;
+    engine.destroy();
+    rejectDetect?.(new DOMException("Destroyed", "InvalidStateError"));
+
+    await expect(preparing).rejects.toMatchObject({ name: "AbortError" });
+    expect(engine.hasTranslator()).toBe(false);
+    expect(destroyDetector).toHaveBeenCalledTimes(1);
+    expect(destroyTranslator).toHaveBeenCalledTimes(1);
+  });
+
   it("maps DOMException and PageTranslationError to stable error codes", () => {
     expect(errorCode(new PageTranslationError("SOURCE_LANGUAGE_UNSUPPORTED"))).toBe(
       "SOURCE_LANGUAGE_UNSUPPORTED",

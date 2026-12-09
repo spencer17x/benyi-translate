@@ -74,20 +74,28 @@ export function createPageTranslationEngine(
     if (modelController === controller) modelController = undefined;
 
     let sourceLanguage = languageBase(input.declaredLanguage);
-    if (pageDetector && input.sourceSample) {
+    if (detector) {
       try {
-        const [result] = await pageDetector.detect(input.sourceSample);
-        const detected = languageBase(result?.detectedLanguage);
-        if (detected && (result?.confidence ?? 0) >= DETECTION_CONFIDENCE) {
-          sourceLanguage = detected;
+        if (input.sourceSample) {
+          const [result] = await detector.detect(input.sourceSample);
+          const detected = languageBase(result?.detectedLanguage);
+          if (detected && (result?.confidence ?? 0) >= DETECTION_CONFIDENCE) {
+            sourceLanguage = detected;
+          }
         }
       } catch {
         // Fall back to a declared language, or the configured English source.
       } finally {
-        pageDetector.destroy();
-        pageDetector = undefined;
+        // destroy() may have already released this detector while detection was pending.
+        if (pageDetector === detector) {
+          detector.destroy();
+          pageDetector = undefined;
+        }
       }
     }
+
+    // The engine was destroyed (cancel, undo or navigation) while detection was pending.
+    if (pageTranslator !== translator) throw new DOMException("Cancelled", "AbortError");
 
     if (sourceLanguage === TARGET_LANGUAGE) return false;
     if (sourceLanguage && sourceLanguage !== SOURCE_LANGUAGE) {

@@ -171,6 +171,8 @@ export function ensureTranslationStyle(document: Document, customColor?: string)
   const darkColor = customColor ?? DEFAULT_DARK_TRANSLATION_COLOR;
   const style = document.createElement("style");
   style.id = STYLE_ID;
+  // Marks the style as extension-owned so the mutation observer ignores its insertion.
+  style.dataset.benyiRoot = "style";
   style.textContent = `
     [data-benyi-translation] {
       display: block !important;
