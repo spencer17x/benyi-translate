@@ -1,5 +1,5 @@
 import { JSDOM } from "jsdom";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createSelectionUi,
   initializeSelectionTranslation,
@@ -75,5 +75,40 @@ describe("selection translation", () => {
 
     controller.dispose();
     expect(document.querySelector("[data-benyi-root='selection']")).toBeNull();
+  });
+  it("keeps selection translation usable after a back/forward cache pagehide", async () => {
+    const dom = new JSDOM("<!doctype html><body><p>Source</p></body>");
+    const document = dom.window.document;
+    const view = dom.window as unknown as Window;
+    const destroyTranslator = vi.fn();
+    const create = vi.fn(async () => ({
+      translate: vi.fn(async (input: string) => `译:${input}`),
+      destroy: destroyTranslator,
+    }));
+    const runtime = globalThis as unknown as { Translator?: unknown };
+    const previousTranslator = runtime.Translator;
+    runtime.Translator = { availability: vi.fn(async () => "available"), create };
+
+    try {
+      const controller = initializeSelectionTranslation(document, view);
+      await controller.translate("Hello world");
+      const host = document.querySelector<HTMLElement>("[data-benyi-root='selection']");
+      expect(host?.hidden).toBe(false);
+
+      view.dispatchEvent(new dom.window.Event("pagehide"));
+      expect(host?.hidden).toBe(true);
+      expect(destroyTranslator).toHaveBeenCalledTimes(1);
+
+      // After restoration the same instance must still render translations.
+      await controller.translate("Hello again");
+      expect(document.querySelector("[data-benyi-root='selection']")).toBe(host);
+      expect(host?.hidden).toBe(false);
+      expect(create).toHaveBeenCalledTimes(2);
+
+      controller.dispose();
+      expect(document.querySelector("[data-benyi-root='selection']")).toBeNull();
+    } finally {
+      runtime.Translator = previousTranslator;
+    }
   });
 });

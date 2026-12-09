@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { observePageNavigation } from "./navigation";
+import { navigationKey, observePageNavigation } from "./navigation";
 
 type NavigationTestWindow = {
   view: Window;
@@ -35,13 +35,47 @@ describe("observePageNavigation", () => {
     const onNavigate = vi.fn();
     const observer = observePageNavigation(testWindow.view, onNavigate, 250);
 
-    testWindow.navigate("https://example.com/start#details");
+    testWindow.navigate("https://example.com/start#/details");
     testWindow.dispatch("hashchange");
     vi.advanceTimersByTime(250);
 
     expect(onNavigate).toHaveBeenCalledTimes(1);
 
     observer.dispose();
+  });
+
+  it("ignores in-page anchor jumps but reports later real navigations", () => {
+    const testWindow = createTestWindow("https://example.com/article");
+    const onNavigate = vi.fn();
+    const observer = observePageNavigation(testWindow.view, onNavigate, 250);
+
+    testWindow.navigate("https://example.com/article#section-2");
+    testWindow.dispatch("hashchange");
+    testWindow.navigate("https://example.com/article#section-3");
+    testWindow.dispatch("hashchange");
+    testWindow.navigate("https://example.com/article");
+    testWindow.dispatch("popstate");
+    expect(onNavigate).not.toHaveBeenCalled();
+
+    testWindow.navigate("https://example.com/other#section-1");
+    testWindow.dispatch("popstate");
+    expect(onNavigate).toHaveBeenCalledWith({
+      previousUrl: "https://example.com/article",
+      currentUrl: "https://example.com/other#section-1",
+    });
+
+    observer.dispose();
+  });
+
+  it("treats hash-router fragments as navigations", () => {
+    expect(navigationKey("https://example.com/app#/inbox")).not.toBe(
+      navigationKey("https://example.com/app#/settings"),
+    );
+    expect(navigationKey("https://example.com/app#!/inbox")).toBe(
+      "https://example.com/app#!/inbox",
+    );
+    expect(navigationKey("https://example.com/doc#intro")).toBe("https://example.com/doc");
+    expect(navigationKey("https://example.com/doc")).toBe("https://example.com/doc");
   });
 
   it("stops listening and polling after disposal", () => {

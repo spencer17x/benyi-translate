@@ -111,7 +111,9 @@ export function initializeSelectionTranslation(
   document.addEventListener("keyup", handleKeyUp, true);
   view.addEventListener("scroll", closeOnViewportChange, true);
   view.addEventListener("resize", closeOnViewportChange);
-  view.addEventListener("pagehide", dispose, { once: true });
+  // Only release resources on pagehide: the page may be restored from the back/forward cache
+  // with this content script still registered, so listeners and UI must stay usable.
+  view.addEventListener("pagehide", suspend);
 
   function preserveSelection(event: PointerEvent): void {
     event.preventDefault();
@@ -218,17 +220,21 @@ export function initializeSelectionTranslation(
     ui.hide();
   }
 
-  function dispose(): void {
+  function suspend(): void {
     closePopover();
-    view.clearTimeout(copyResetTimer);
     translator?.destroy();
     translator = undefined;
+  }
+
+  function dispose(): void {
+    suspend();
+    view.clearTimeout(copyResetTimer);
     document.removeEventListener("pointerup", handlePointerUp, true);
     document.removeEventListener("pointerdown", handlePointerDown, true);
     document.removeEventListener("keyup", handleKeyUp, true);
     view.removeEventListener("scroll", closeOnViewportChange, true);
     view.removeEventListener("resize", closeOnViewportChange);
-    view.removeEventListener("pagehide", dispose);
+    view.removeEventListener("pagehide", suspend);
     ui.destroy();
   }
 
