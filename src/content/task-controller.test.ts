@@ -365,4 +365,127 @@ describe("PageTaskController", () => {
     expect(document.getElementById(TASK_NOTICE_ID)).toBeNull();
     controller.dispose();
   });
+
+  it("ignores pause, cancel and undo requests for a stale task identity", async () => {
+    const { document, view } = setupDom("<p>First sentence.</p><p>Second sentence.</p>");
+    let release: (() => void) | undefined;
+    const engine = createFakeEngine({
+      translate: (sourceText) =>
+        new Promise((resolve) => (release = () => resolve(`译:${sourceText}`))),
+    });
+    const controller = new PageTaskController({
+      document,
+      view,
+      supportedSelector: SEMANTIC_TEXT_SELECTOR,
+      engine,
+    });
+    controller.setTrustedTabId(1);
+    const identity = { tabId: 1, pageId: controller.getPageId(), taskId: "task-current" };
+    const stale = { ...identity, taskId: "task-stale" };
+
+    const starting = controller.startTask({
+      ...identity,
+      sourceLanguage: "en",
+      targetLanguage: "zh",
+      mode: "bilingual",
+    });
+    await vi.waitFor(() => expect(release).toBeDefined());
+
+    controller.pauseTask(stale);
+    controller.cancelTask(stale);
+    controller.undoPage(true, stale);
+    expect(controller.getStatus()).toBe("translating");
+    expect(controller.getActiveTaskId()).toBe("task-current");
+
+    controller.pauseTask(identity);
+    expect(controller.getStatus()).toBe("paused");
+    await starting;
+    controller.dispose();
+  });
+
+  it("resumes translation even when the engine ignores the abort signal", async () => {
+    const { document, view } = setupDom("<p>First sentence.</p><p>Second sentence.</p>");
+    let calls = 0;
+    const engine = createFakeEngine({
+      translate: (sourceText) => {
+        calls += 1;
+        // The first request never settles and does not react to abort.
+        if (calls === 1) return new Promise<string>(() => undefined);
+        return Promise.resolve(`译:${sourceText}`);
+      },
+    });
+    const controller = new PageTaskController({
+      document,
+      view,
+      supportedSelector: SEMANTIC_TEXT_SELECTOR,
+      engine,
+    });
+    controller.setTrustedTabId(1);
+    const identity = { tabId: 1, pageId: controller.getPageId(), taskId: "task-stuck" };
+
+    const starting = controller.startTask({
+      ...identity,
+      sourceLanguage: "en",
+      targetLanguage: "zh",
+      mode: "bilingual",
+    });
+    await vi.waitFor(() => expect(calls).toBe(1));
+    controller.pauseTask(identity);
+    await starting;
+
+    await controller.resumeTask(identity);
+
+    expect(controller.getStatus()).toBe("completed");
+    expect(document.querySelectorAll("[data-benyi-translation]")).toHaveLength(2);
+    controller.dispose();
+  });
+
+  it("does not retranslate list items whose hidden text differs from their text content", async () => {
+    const { dom, document, view } = setupDom(
+      "<ul><li id='item'>Visible item text<span hidden> hidden helper</span></li></ul>",
+    );
+    // jsdom has no layout, so emulate Chrome: rendered elements skip hidden content in
+    // innerText, while detached (unrendered) elements fall back to textContent.
+    Object.defineProperty(dom.window.HTMLElement.prototype, "innerText", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (!this.isConnected) return this.textContent;
+        const read = (node: Node): string => {
+          if (node.nodeType === 3) return node.textContent ?? "";
+          const element = node as HTMLElement;
+          if (element.hidden || element.style?.display === "none") return "";
+          return Array.from(node.childNodes, read).join("");
+        };
+        return read(this);
+      },
+    });
+    const translate = vi.fn(async (sourceText: string) => `译:${sourceText}`);
+    const controller = new PageTaskController({
+      document,
+      view,
+      supportedSelector: SEMANTIC_TEXT_SELECTOR,
+      engine: createFakeEngine({ translate }),
+    });
+    controller.setTrustedTabId(1);
+
+    await controller.startTask({
+      tabId: 1,
+      pageId: controller.getPageId(),
+      taskId: "task-li",
+      sourceLanguage: "en",
+      targetLanguage: "zh",
+      mode: "bilingual",
+    });
+    expect(translate).toHaveBeenCalledTimes(1);
+    const item = document.getElementById("item") as HTMLElement;
+    const translation = item.querySelector("[data-benyi-translation]");
+    expect(translation).not.toBeNull();
+
+    await controller.processDynamicRoots([item]);
+
+    expect(translate).toHaveBeenCalledTimes(1);
+    expect(item.querySelector("[data-benyi-translation]")).toBe(translation);
+    expect(translation?.hasAttribute("style")).toBe(false);
+    controller.dispose();
+  });
 });

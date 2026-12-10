@@ -14,12 +14,44 @@ export const TASK_NOTICE_ID = "benyi-task-notice";
 const noticeTargets = new WeakMap<HTMLElement, HTMLElement>();
 
 export function readSourceText(element: HTMLElement): string {
-  const hasNestedTranslation = element.querySelector("[data-benyi-translation]") !== null;
-  if (!hasNestedTranslation) return normalizeText(element.innerText ?? element.textContent ?? "");
+  const translations = Array.from(
+    element.querySelectorAll<HTMLElement>("[data-benyi-translation]"),
+  );
+  if (translations.length === 0) return normalizeText(readRenderedText(element));
+  // Without innerText (non-rendering environments) hiding has no effect; skip the nodes instead.
+  if (typeof element.innerText !== "string") {
+    return normalizeText(textContentWithoutTranslations(element));
+  }
 
-  const clone = element.cloneNode(true) as HTMLElement;
-  clone.querySelectorAll("[data-benyi-translation]").forEach((node) => node.remove());
-  return normalizeText(clone.innerText ?? clone.textContent ?? "");
+  // Read the live element with nested translations hidden rather than a detached clone: a clone
+  // is not rendered, so its innerText would include hidden text and change the content hash.
+  // Inline style changes are not observed by the page mutation observer (no attribute filter).
+  const previous = translations.map((node) => ({
+    node,
+    value: node.style.getPropertyValue("display"),
+    priority: node.style.getPropertyPriority("display"),
+  }));
+  for (const { node } of previous) node.style.setProperty("display", "none", "important");
+  try {
+    return normalizeText(readRenderedText(element));
+  } finally {
+    for (const { node, value, priority } of previous) {
+      if (value) node.style.setProperty("display", value, priority);
+      else node.style.removeProperty("display");
+      if (!node.getAttribute("style")) node.removeAttribute("style");
+    }
+  }
+}
+
+function readRenderedText(element: HTMLElement): string {
+  return element.innerText ?? element.textContent ?? "";
+}
+
+function textContentWithoutTranslations(node: Node): string {
+  if (node.nodeType === 3) return node.textContent ?? "";
+  if (node.nodeType === 1 && (node as HTMLElement).dataset.benyiTranslation !== undefined)
+    return "";
+  return Array.from(node.childNodes, textContentWithoutTranslations).join("");
 }
 
 export function renderTranslationNode(

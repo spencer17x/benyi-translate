@@ -495,6 +495,7 @@ export class PageTaskController {
     }
 
     this.processing = true;
+    let stoppedByAbort = false;
     try {
       while (this.activeTask?.status === "translating") {
         const state = this.selectNextQueuedSegment(this.activeTask);
@@ -507,8 +508,10 @@ export class PageTaskController {
         const expectedSegmentId = state.input.segmentId;
 
         try {
-          const translatedText = await this.options.engine.translate(
-            state.input.sourceText,
+          // Stop waiting as soon as the work is aborted, even if the engine ignores the signal,
+          // so a pause or restart never leaves this loop holding the processing flag.
+          const translatedText = await untilAborted(
+            this.options.engine.translate(state.input.sourceText, controller.signal),
             controller.signal,
           );
           this.applySegmentOutcome(expectedSegmentId, expectedHash, {
@@ -516,10 +519,12 @@ export class PageTaskController {
             translatedText,
           });
         } catch (error) {
-          if (isAbortError(error)) {
+          if (controller.signal.aborted) {
             if (state.status === "sent") state.status = "queued";
+            stoppedByAbort = true;
             break;
           }
+          // An abort the controller did not request is a per-segment failure, not a stop signal.
           this.applySegmentOutcome(expectedSegmentId, expectedHash, { status: "failed" });
         } finally {
           if (this.translationController === controller) this.translationController = undefined;
@@ -538,6 +543,16 @@ export class PageTaskController {
       }
     } finally {
       this.processing = false;
+    }
+
+    // A resumed or restarted task may have asked to process segments while this loop was still
+    // unwinding from the abort; its request returned early, so continue the work here.
+    if (
+      stoppedByAbort &&
+      this.activeTask?.status === "translating" &&
+      Array.from(this.activeTask.segments.values()).some((state) => state.status === "queued")
+    ) {
+      await this.processPendingSegments();
     }
   }
 
@@ -691,6 +706,15 @@ export class PageTaskController {
       taskId: this.activeTask.taskId,
     };
   }
+}
+
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(new DOMException("Aborted", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
 }
 
 function taskAcceptsDynamicContent(task: PageTask): boolean {
