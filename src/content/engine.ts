@@ -7,6 +7,8 @@ export const DETECTION_CONFIDENCE = 0.6;
 export type PrepareModelsInput = {
   sourceSample: string;
   declaredLanguage?: string;
+  /** False when the task already approved the page language; skips the detector entirely. */
+  detectLanguage?: boolean;
   onDownloadProgress?: (loaded: number) => void;
 };
 
@@ -60,7 +62,9 @@ export function createPageTranslationEngine(
           });
         },
       }),
-      prepareDetector(runtime.LanguageDetector, controller.signal),
+      input.detectLanguage === false
+        ? Promise.resolve(undefined)
+        : prepareDetector(runtime.LanguageDetector, controller.signal),
     ]);
 
     if (controller.signal.aborted) {
@@ -72,6 +76,7 @@ export function createPageTranslationEngine(
     pageTranslator = translator;
     pageDetector = detector;
     if (modelController === controller) modelController = undefined;
+    if (input.detectLanguage === false) return true;
 
     let sourceLanguage = languageBase(input.declaredLanguage);
     if (detector) {

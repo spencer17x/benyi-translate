@@ -95,6 +95,29 @@ describe("PageTranslationEngine", () => {
     expect(destroyTranslator).toHaveBeenCalledTimes(1);
   });
 
+  it("skips language detection when the task already approved the page language", async () => {
+    const createDetector = vi.fn();
+    const engine = createPageTranslationEngine({
+      Translator: {
+        availability: vi.fn(async () => "available"),
+        create: vi.fn(
+          async () =>
+            ({
+              translate: vi.fn(async (input: string) => input),
+              destroy: vi.fn(),
+            }) as unknown as Translator,
+        ),
+      } as unknown as typeof Translator,
+      LanguageDetector: { create: createDetector } as unknown as typeof LanguageDetector,
+    });
+
+    await expect(
+      engine.prepare({ sourceSample: "示例中文内容", detectLanguage: false }),
+    ).resolves.toBe(true);
+    expect(createDetector).not.toHaveBeenCalled();
+    expect(engine.hasTranslator()).toBe(true);
+  });
+
   it("maps DOMException and PageTranslationError to stable error codes", () => {
     expect(errorCode(new PageTranslationError("SOURCE_LANGUAGE_UNSUPPORTED"))).toBe(
       "SOURCE_LANGUAGE_UNSUPPORTED",

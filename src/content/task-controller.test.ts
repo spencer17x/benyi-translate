@@ -488,4 +488,155 @@ describe("PageTaskController", () => {
     expect(translation?.hasAttribute("style")).toBe(false);
     controller.dispose();
   });
+
+  it("translates content added while the models are still being prepared", async () => {
+    const { document, view, markVisible } = setupDom("<p id='p1'>First paragraph.</p>");
+    let finishPrepare: (() => void) | undefined;
+    const engine = createFakeEngine({
+      prepare: () =>
+        new Promise<boolean>((resolve) => {
+          finishPrepare = () => resolve(true);
+        }),
+    });
+    const controller = new PageTaskController({
+      document,
+      view,
+      supportedSelector: SEMANTIC_TEXT_SELECTOR,
+      engine,
+    });
+    controller.setTrustedTabId(1);
+
+    const starting = controller.startTask({
+      tabId: 1,
+      pageId: controller.getPageId(),
+      taskId: "task-prepare-dynamic",
+      sourceLanguage: "en",
+      targetLanguage: "zh",
+      mode: "bilingual",
+    });
+    await vi.waitFor(() => expect(finishPrepare).toBeDefined());
+    expect(controller.getStatus()).toBe("preparing");
+    // The content script must keep recording mutations during a (possibly long) download.
+    expect(controller.acceptsDynamicMutations()).toBe(true);
+
+    const added = document.createElement("p");
+    added.textContent = "Loaded during the model download.";
+    document.body.append(added);
+    markVisible(document.body);
+    await controller.processDynamicRoots([added]);
+    expect(added.nextElementSibling?.hasAttribute("data-benyi-translation")).not.toBe(true);
+
+    finishPrepare?.();
+    await starting;
+    await vi.waitFor(() => expect(controller.getStatus()).toBe("completed"));
+
+    expect(document.querySelectorAll("[data-benyi-translation]")).toHaveLength(2);
+    expect(added.nextElementSibling?.textContent).toBe("译:Loaded during the model download.");
+    controller.dispose();
+  });
+
+  it("keeps the translator for dynamic content after completion and re-prepares quietly", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { document, view, markVisible } = setupDom("<p>First paragraph.</p>");
+      const prepare = vi.fn(async () => true);
+      const controller = new PageTaskController({
+        document,
+        view,
+        supportedSelector: SEMANTIC_TEXT_SELECTOR,
+        engine: createFakeEngine({ prepare }),
+        modelIdleReleaseMs: 1_000,
+      });
+      controller.setTrustedTabId(1);
+      const addParagraph = (text: string): HTMLElement => {
+        const element = document.createElement("p");
+        element.textContent = text;
+        document.body.append(element);
+        markVisible(document.body);
+        return element;
+      };
+
+      await controller.startTask({
+        tabId: 1,
+        pageId: controller.getPageId(),
+        taskId: "task-retain",
+        sourceLanguage: "en",
+        targetLanguage: "zh",
+        mode: "bilingual",
+      });
+      expect(controller.getStatus()).toBe("completed");
+      expect(controller.holdsModels()).toBe(true);
+
+      // New feed items reuse the translator instead of preparing (and detecting) again.
+      const first = addParagraph("First dynamic item.");
+      const scanning = controller.processDynamicRoots([first]);
+      await vi.advanceTimersByTimeAsync(0);
+      await scanning;
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(document.querySelectorAll("[data-benyi-translation]")).toHaveLength(2);
+
+      // After the idle period the translator is released ...
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(controller.holdsModels()).toBe(false);
+
+      // ... and later content prepares again without running language detection.
+      const second = addParagraph("Second dynamic item.");
+      const rescanning = controller.processDynamicRoots([second]);
+      await vi.advanceTimersByTimeAsync(0);
+      await rescanning;
+
+      expect(prepare).toHaveBeenCalledTimes(2);
+      expect(prepare).toHaveBeenLastCalledWith(expect.objectContaining({ detectLanguage: false }));
+      expect(document.querySelectorAll("[data-benyi-translation]")).toHaveLength(3);
+      expect(controller.getStatus()).toBe("completed");
+      controller.dispose();
+      expect(controller.holdsModels()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("translates a list item's own text without duplicating its nested list", async () => {
+    const { document, view } = setupDom(
+      "<ul><li id='parent'>Parent item <a href='#'>with link</a><ul><li id='child'>Child item</li></ul></li></ul>",
+    );
+    const translate = vi.fn(async (sourceText: string) => `译:${sourceText}`);
+    const controller = new PageTaskController({
+      document,
+      view,
+      supportedSelector: SEMANTIC_TEXT_SELECTOR,
+      engine: createFakeEngine({ translate }),
+    });
+    controller.setTrustedTabId(1);
+
+    await controller.startTask({
+      tabId: 1,
+      pageId: controller.getPageId(),
+      taskId: "task-nested",
+      sourceLanguage: "en",
+      targetLanguage: "zh",
+      mode: "bilingual",
+    });
+
+    expect(translate.mock.calls.map(([text]) => text).sort()).toEqual([
+      "Child item",
+      "Parent item with link",
+    ]);
+    const parent = document.getElementById("parent") as HTMLElement;
+    const parentTranslation = parent.querySelector(":scope > [data-benyi-translation]");
+    expect(parentTranslation?.textContent).toBe("译:Parent item with link");
+    // The parent's translation sits with its own text, before the nested list.
+    expect(parentTranslation?.nextElementSibling?.tagName).toBe("UL");
+    expect(parent.getAttribute("data-benyi-scope")).toBe("own");
+
+    // Rescanning must not see a content change (stable own-text hash) or retranslate.
+    await controller.processDynamicRoots([parent]);
+    expect(translate).toHaveBeenCalledTimes(2);
+
+    controller.undoPage();
+    expect(document.querySelector("[data-benyi-translation]")).toBeNull();
+    expect(parent.hasAttribute("data-benyi-scope")).toBe(false);
+    expect(parent.hasAttribute("data-benyi-source")).toBe(false);
+    controller.dispose();
+  });
 });

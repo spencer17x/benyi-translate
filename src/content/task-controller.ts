@@ -17,9 +17,9 @@ import {
   applyDisplayMode,
   applyTranslationColor,
   clearTranslationUi,
-  readSourceText,
   renderTaskNotice,
   renderTranslationNode,
+  SCOPE_ATTRIBUTE,
   SOURCE_ATTRIBUTE,
   TASK_NOTICE_ID,
 } from "./dom";
@@ -31,13 +31,21 @@ import {
 } from "./engine";
 import {
   createViewportTracker,
+  readCandidateText,
   scanDocumentCandidates,
   scanRootCandidates,
   type ScannedCandidate,
 } from "./scanner";
-import { acceptsDynamicContent, translationToggleAction } from "./task-policy";
+import {
+  acceptsDynamicContent,
+  defersDynamicContent,
+  recordsDynamicContent,
+  translationToggleAction,
+} from "./task-policy";
 
 const SAMPLE_LIMIT = 4_000;
+/** How long a completed task keeps its translator for dynamic content before releasing it. */
+export const DEFAULT_MODEL_IDLE_RELEASE_MS = 60_000;
 
 type SegmentStatus = "queued" | "sent" | "translated" | "failed" | "cancelled";
 
@@ -58,6 +66,8 @@ type PageTask = {
   errorCode?: string;
   /** Set when the page is already in the target language; dynamic content is then ignored. */
   sourceMatchesTarget?: boolean;
+  /** Set once the page language was approved, so later model preparation skips detection. */
+  sourceVerified?: boolean;
   segments: Map<string, SegmentState>;
 };
 
@@ -79,6 +89,7 @@ export type PageTaskControllerOptions = {
   getTranslationColor?: () => string | undefined;
   preferencesReady?: Promise<void>;
   postToPanel?: (message: PageToPanelMessage) => void;
+  modelIdleReleaseMs?: number;
 };
 
 export class PageTaskController {
@@ -87,6 +98,7 @@ export class PageTaskController {
   private activeTask: PageTask | undefined;
   private segmentCounter = 0;
   private taskNoticeTimer: number | undefined;
+  private modelReleaseTimer: number | undefined;
   private translationController: AbortController | undefined;
   private processing = false;
   private dynamicInFlight = false;
@@ -116,8 +128,9 @@ export class PageTaskController {
     this.trustedTabId = tabId;
   }
 
+  /** Whether the page should record mutations for this task, including ones to process later. */
   acceptsDynamicMutations(): boolean {
-    return this.activeTask !== undefined && taskAcceptsDynamicContent(this.activeTask);
+    return this.activeTask !== undefined && taskRecordsDynamicContent(this.activeTask);
   }
 
   matchesActiveTask(message: TaskIdentity): boolean {
@@ -264,6 +277,7 @@ export class PageTaskController {
       for (const state of this.activeTask.segments.values()) {
         state.translationNode?.remove();
         state.element.removeAttribute(SOURCE_ATTRIBUTE);
+        state.element.removeAttribute(SCOPE_ATTRIBUTE);
       }
     }
     clearTranslationUi(this.options.document);
@@ -288,6 +302,8 @@ export class PageTaskController {
     try {
       while (this.pendingDynamicRoots.size > 0) {
         const task = this.activeTask;
+        // Keep changes made while the task collects or prepares; prepareAndTranslate drains them.
+        if (task && taskDefersDynamicContent(task)) return;
         if (!task || !taskAcceptsDynamicContent(task)) {
           this.pendingDynamicRoots.clear();
           return;
@@ -301,7 +317,13 @@ export class PageTaskController {
           this.options.view,
           this.options.supportedSelector,
         );
-        if (this.activeTask !== task || !taskAcceptsDynamicContent(task)) return;
+        if (this.activeTask !== task || !taskAcceptsDynamicContent(task)) {
+          // A task that is collecting or preparing still needs these roots once it translates.
+          if (this.activeTask && taskDefersDynamicContent(this.activeTask)) {
+            for (const root of batch) this.pendingDynamicRoots.add(root);
+          }
+          return;
+        }
 
         this.reconcileCandidates(candidates, true);
         const hasQueued = Array.from(task.segments.values()).some(
@@ -366,6 +388,11 @@ export class PageTaskController {
     this.undoPage(false);
   }
 
+  /** Whether a translator is currently held for this page (exposed for lifecycle tests). */
+  holdsModels(): boolean {
+    return this.options.engine.hasTranslator();
+  }
+
   private pauseActiveTask(): void {
     if (!this.activeTask || this.activeTask.status !== "translating") return;
     this.activeTask.status = "paused";
@@ -376,12 +403,16 @@ export class PageTaskController {
   private async prepareAndTranslate(message: TaskIdentity): Promise<void> {
     if (!this.activeTask || !this.matchesActiveTask(message)) return;
     const task = this.activeTask;
+    this.cancelModelRelease();
 
     try {
       if (!this.options.engine.hasTranslator()) {
+        // A task whose language was already approved re-prepares quietly after an idle release;
+        // download progress (if the model was evicted) is still shown.
+        const quiet = task.sourceVerified === true;
         task.status = "preparing";
         task.downloadProgress = undefined;
-        this.sendPageState();
+        this.sendPageState({ renderNotice: !quiet });
 
         const states = Array.from(task.segments.values()).sort(
           (left, right) => left.input.priority - right.input.priority,
@@ -399,6 +430,7 @@ export class PageTaskController {
         const approved = await this.options.engine.prepare({
           sourceSample,
           declaredLanguage,
+          detectLanguage: !task.sourceVerified,
           onDownloadProgress: (loaded) => {
             if (this.activeTask !== task || task.status !== "preparing") return;
             const rounded = Math.round(loaded * 100);
@@ -423,10 +455,13 @@ export class PageTaskController {
           this.sendPageState();
           return;
         }
+        task.sourceVerified = true;
       }
 
       task.status = "translating";
       this.sendPageState();
+      // Page changes recorded while collecting or preparing are scanned alongside the queue.
+      if (this.pendingDynamicRoots.size > 0) void this.processDynamicRoots([]);
       await this.processPendingSegments();
     } catch (error) {
       this.failTask(task, error);
@@ -539,7 +574,9 @@ export class PageTaskController {
         )
       ) {
         this.activeTask.status = "completed";
-        this.destroyModels();
+        // Completed tasks keep translating dynamic content; keep the translator for a while so
+        // feeds do not recreate models (and re-detect the language) for every new item.
+        this.scheduleModelRelease();
         this.sendPageState();
       }
     } finally {
@@ -591,7 +628,7 @@ export class PageTaskController {
       return;
     }
 
-    const currentText = readSourceText(state.element);
+    const currentText = readCandidateText(state.element, this.options.supportedSelector);
     const currentHash = hashText(currentText);
     if (currentHash !== expectedHash) {
       state.translationNode?.remove();
@@ -646,6 +683,7 @@ export class PageTaskController {
       state.element,
       state.input.segmentId,
       translatedText,
+      this.options.supportedSelector,
     );
   }
 
@@ -654,6 +692,7 @@ export class PageTaskController {
     state.translationNode?.remove();
     state.translationNode = undefined;
     state.element.removeAttribute(SOURCE_ATTRIBUTE);
+    state.element.removeAttribute(SCOPE_ATTRIBUTE);
     this.activeTask?.segments.delete(segmentId);
   }
 
@@ -669,7 +708,23 @@ export class PageTaskController {
     this.sendPageState();
   }
 
+  private scheduleModelRelease(): void {
+    this.cancelModelRelease();
+    this.modelReleaseTimer = this.options.view.setTimeout(() => {
+      this.modelReleaseTimer = undefined;
+      // Only release an idle task; one that resumed work reschedules when it completes again.
+      if (this.activeTask?.status === "completed") this.options.engine.destroy();
+    }, this.options.modelIdleReleaseMs ?? DEFAULT_MODEL_IDLE_RELEASE_MS);
+  }
+
+  private cancelModelRelease(): void {
+    if (this.modelReleaseTimer === undefined) return;
+    this.options.view.clearTimeout(this.modelReleaseTimer);
+    this.modelReleaseTimer = undefined;
+  }
+
   private destroyModels(): void {
+    this.cancelModelRelease();
     this.translationController?.abort();
     this.translationController = undefined;
     this.options.engine.destroy();
@@ -711,6 +766,14 @@ export class PageTaskController {
 
 function taskAcceptsDynamicContent(task: PageTask): boolean {
   return !task.sourceMatchesTarget && acceptsDynamicContent(task.status);
+}
+
+function taskDefersDynamicContent(task: PageTask): boolean {
+  return !task.sourceMatchesTarget && defersDynamicContent(task.status);
+}
+
+function taskRecordsDynamicContent(task: PageTask): boolean {
+  return !task.sourceMatchesTarget && recordsDynamicContent(task.status);
 }
 
 function getProgress(task: PageTask): TaskProgress {

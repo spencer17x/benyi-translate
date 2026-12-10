@@ -8,6 +8,8 @@ import {
 
 export const STYLE_ID = "benyi-translation-style";
 export const SOURCE_ATTRIBUTE = "data-benyi-source";
+/** Marks a source element whose translation covers only its own text, not nested candidates. */
+export const SCOPE_ATTRIBUTE = "data-benyi-scope";
 export const MODE_ATTRIBUTE = "data-benyi-mode";
 export const TASK_NOTICE_ID = "benyi-task-notice";
 
@@ -43,6 +45,58 @@ export function readSourceText(element: HTMLElement): string {
   }
 }
 
+/**
+ * Reads the text an element contributes by itself, leaving out nested candidate elements (they
+ * are translated on their own) and extension translations. Used for containers such as a list
+ * item that holds a nested list: `<li>Parent <ul><li>Child</li></ul></li>` yields "Parent".
+ * Page elements are only read, never restyled, so page observers see no mutations.
+ */
+export function readOwnSourceText(element: HTMLElement, nestedSelector: string): string {
+  return normalizeText(collectOwnText(element, nestedSelector));
+}
+
+function collectOwnText(parent: HTMLElement, nestedSelector: string): string {
+  let text = "";
+  for (const child of Array.from(parent.childNodes)) {
+    if (child.nodeType === 3) {
+      text += child.textContent ?? "";
+      continue;
+    }
+    if (child.nodeType !== 1) continue;
+    const element = child as HTMLElement;
+    if (element.dataset.benyiTranslation !== undefined || element.matches(nestedSelector)) {
+      text += " ";
+      continue;
+    }
+    if (typeof element.getClientRects === "function" && element.getClientRects().length === 0) {
+      continue;
+    }
+    const content = element.querySelector(nestedSelector)
+      ? collectOwnText(element, nestedSelector)
+      : readSourceText(element);
+    text += isInlineElement(element) ? content : ` ${content} `;
+  }
+  return text;
+}
+
+function isInlineElement(element: HTMLElement): boolean {
+  const view = element.ownerDocument.defaultView;
+  if (!view) return false;
+  return view.getComputedStyle(element).display.startsWith("inline");
+}
+
+/** The first direct child that is, or contains, a nested candidate element. */
+export function firstNestedCandidateChild(
+  element: HTMLElement,
+  nestedSelector: string,
+): Element | undefined {
+  for (const child of Array.from(element.children)) {
+    if (child.matches("[data-benyi-translation]")) continue;
+    if (child.matches(nestedSelector) || child.querySelector(nestedSelector)) return child;
+  }
+  return undefined;
+}
+
 function readRenderedText(element: HTMLElement): string {
   return element.innerText ?? element.textContent ?? "";
 }
@@ -59,6 +113,7 @@ export function renderTranslationNode(
   sourceElement: HTMLElement,
   segmentId: string,
   translatedText: string,
+  nestedSelector?: string,
 ): HTMLElement {
   ensureTranslationStyle(document);
   const translation = document.createElement("div");
@@ -69,6 +124,16 @@ export function renderTranslationNode(
   translation.setAttribute("aria-label", "本译译文");
   translation.textContent = translatedText;
   sourceElement.setAttribute(SOURCE_ATTRIBUTE, segmentId);
+  const nestedChild = nestedSelector
+    ? firstNestedCandidateChild(sourceElement, nestedSelector)
+    : undefined;
+  if (nestedChild) {
+    // Own-text containers keep their translation next to their own text, before nested blocks.
+    sourceElement.setAttribute(SCOPE_ATTRIBUTE, "own");
+    nestedChild.before(translation);
+    return translation;
+  }
+  sourceElement.removeAttribute(SCOPE_ATTRIBUTE);
   if (sourceElement.tagName === "LI") {
     sourceElement.append(translation);
   } else {
@@ -94,6 +159,7 @@ export function clearTranslationUi(document: Document): void {
     .forEach((node) => node.remove());
   document.querySelectorAll<HTMLElement>("[data-benyi-source]").forEach((node) => {
     node.removeAttribute(SOURCE_ATTRIBUTE);
+    node.removeAttribute(SCOPE_ATTRIBUTE);
   });
   document.documentElement.removeAttribute(MODE_ATTRIBUTE);
   document.getElementById(STYLE_ID)?.remove();
@@ -223,10 +289,10 @@ export function ensureTranslationStyle(document: Document, customColor?: string)
       white-space: pre-wrap !important;
     }
     html[data-benyi-mode="original"] [data-benyi-translation] { display: none !important; }
-    html[data-benyi-mode="translation"] [data-benyi-source]:not(li) { display: none !important; }
-    html[data-benyi-mode="translation"] li[data-benyi-source] { font-size: 0 !important; line-height: 0 !important; }
-    html[data-benyi-mode="translation"] li[data-benyi-source] > :not([data-benyi-translation]) { display: none !important; }
-    html[data-benyi-mode="translation"] li[data-benyi-source] > [data-benyi-translation] { font-size: 1rem !important; line-height: 1.65 !important; }
+    html[data-benyi-mode="translation"] [data-benyi-source]:not(li):not([data-benyi-scope]) { display: none !important; }
+    html[data-benyi-mode="translation"] li[data-benyi-source]:not([data-benyi-scope]) { font-size: 0 !important; line-height: 0 !important; }
+    html[data-benyi-mode="translation"] li[data-benyi-source]:not([data-benyi-scope]) > :not([data-benyi-translation]) { display: none !important; }
+    html[data-benyi-mode="translation"] li[data-benyi-source]:not([data-benyi-scope]) > [data-benyi-translation] { font-size: 1rem !important; line-height: 1.65 !important; }
     @media (prefers-color-scheme: dark) {
       [data-benyi-translation] { color: ${darkColor} !important; }
     }

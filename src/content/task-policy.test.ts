@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { TaskStatus } from "../shared/protocol";
-import { acceptsDynamicContent, translationToggleAction } from "./task-policy";
+import {
+  acceptsDynamicContent,
+  defersDynamicContent,
+  recordsDynamicContent,
+  translationToggleAction,
+} from "./task-policy";
 
 describe("acceptsDynamicContent", () => {
   it.each([
@@ -15,6 +20,25 @@ describe("acceptsDynamicContent", () => {
   ] satisfies [TaskStatus, boolean][])("returns %s => %s", (status, expected) => {
     expect(acceptsDynamicContent(status)).toBe(expected);
   });
+});
+
+describe("dynamic content recording", () => {
+  it.each([
+    ["idle", false, false],
+    ["collecting", true, true],
+    ["preparing", true, true],
+    ["translating", false, true],
+    ["paused", false, false],
+    ["cancelled", false, false],
+    ["completed", false, true],
+    ["failed", false, false],
+  ] satisfies [TaskStatus, boolean, boolean][])(
+    "%s defers=%s records=%s",
+    (status, defers, records) => {
+      expect(defersDynamicContent(status)).toBe(defers);
+      expect(recordsDynamicContent(status)).toBe(records);
+    },
+  );
 });
 
 describe("translationToggleAction", () => {

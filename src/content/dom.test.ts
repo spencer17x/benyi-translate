@@ -5,9 +5,11 @@ import {
   applyTranslationColor,
   clearTranslationUi,
   MODE_ATTRIBUTE,
+  readOwnSourceText,
   readSourceText,
   renderTaskNotice,
   renderTranslationNode,
+  SCOPE_ATTRIBUTE,
   SOURCE_ATTRIBUTE,
   STYLE_ID,
   taskNoticeText,
@@ -44,6 +46,28 @@ describe("safe translation rendering", () => {
     expect(translation.parentElement).toBe(source);
     expect(list.children).toHaveLength(2);
     expect(readSourceText(source)).toBe("First");
+  });
+
+  it("reads and renders only a container's own text around nested candidates", () => {
+    const dom = new JSDOM(
+      "<!doctype html><ul><li id='source'>Parent <b>item</b><ul><li>Child</li></ul></li></ul>",
+    );
+    const document = dom.window.document;
+    for (const element of document.querySelectorAll<HTMLElement>("*")) {
+      Object.defineProperty(element, "getClientRects", { value: () => ({ length: 1 }) });
+    }
+    const source = document.getElementById("source") as HTMLElement;
+
+    expect(readOwnSourceText(source, "li")).toBe("Parent item");
+    const translation = renderTranslationNode(document, source, "segment-1", "父项", "li");
+
+    expect(translation.nextElementSibling?.tagName).toBe("UL");
+    expect(source.getAttribute(SCOPE_ATTRIBUTE)).toBe("own");
+    expect(readOwnSourceText(source, "li")).toBe("Parent item");
+
+    clearTranslationUi(document);
+    expect(source.hasAttribute(SCOPE_ATTRIBUTE)).toBe(false);
+    expect(source.innerHTML).toBe("Parent <b>item</b><ul><li>Child</li></ul>");
   });
 
   it("switches display mode and fully removes extension UI", () => {

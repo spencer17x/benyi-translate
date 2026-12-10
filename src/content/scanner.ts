@@ -1,5 +1,5 @@
 import { hashText, isProbablyChinese, shouldSkipText } from "../shared/text";
-import { readSourceText } from "./dom";
+import { readOwnSourceText, readSourceText } from "./dom";
 
 export const EXCLUDED_SELECTOR = [
   "script",
@@ -119,10 +119,11 @@ async function measureCandidates(
   const candidates: ScannedCandidate[] = [];
 
   for (let index = 0; index < elements.length; index += 1) {
+    if (index > 0 && index % 100 === 0) await yieldFn();
     const element = elements[index];
     if (!element || !isReadableElement(element, view, supportedSelector)) continue;
 
-    const sourceText = readSourceText(element);
+    const sourceText = readCandidateText(element, supportedSelector);
     if (shouldSkipText(sourceText) || isProbablyChinese(sourceText)) continue;
 
     candidates.push({
@@ -131,8 +132,6 @@ async function measureCandidates(
       contentHash: hashText(sourceText),
       priority: getViewportBand(element, view) * 1_000_000 + index,
     });
-
-    if (index > 0 && index % 100 === 0) await yieldFn();
   }
 
   return candidates;
@@ -145,13 +144,24 @@ export function isReadableElement(
 ): boolean {
   if (!element.isConnected) return false;
   if (element.closest(EXCLUDED_SELECTOR)) return false;
-  if (element.querySelector(supportedSelector)) return false;
   if (element.hidden || element.getAttribute("aria-hidden") === "true") return false;
   if (typeof element.getClientRects === "function" && element.getClientRects().length === 0) {
     return false;
   }
   const style = view.getComputedStyle(element);
   return style.display !== "none" && style.visibility !== "hidden" && style.opacity !== "0";
+}
+
+/**
+ * Reads a candidate's translatable text. A candidate that contains other candidates (for example
+ * a list item with a nested list) contributes only its own text, so nested items are neither
+ * lost nor translated twice. Scanning and result validation must both use this function so their
+ * content hashes agree.
+ */
+export function readCandidateText(element: HTMLElement, supportedSelector: string): string {
+  return element.querySelector(supportedSelector)
+    ? readOwnSourceText(element, supportedSelector)
+    : readSourceText(element);
 }
 
 export function getViewportBand(element: HTMLElement, view: Window): number {
