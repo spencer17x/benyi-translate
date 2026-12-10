@@ -22,16 +22,16 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@tabler/icons": "3.44.0",
-    "@types/chrome": "^0.2.2",
-    "@types/dom-chromium-ai": "^0.0.17",
-    "@types/jsdom": "^28.0.3",
-    "@types/node": "^26.1.1",
-    "esbuild": "^0.28.1",
-    "fflate": "^0.8.3",
-    "jsdom": "^29.1.1",
-    "prettier": "3.9.5",
+    "@tabler/icons": "3.56.0",
+    "@types/chrome": "^0.3.10",
+    "@types/dom-chromium-ai": "^0.0.18",
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "fflate": "^0.8.4",
+    "jsdom": "^31.0.1",
+    "prettier": "3.10.2",
     "typescript": "^7.0.2",
-    "vitest": "^4.1.10"
+    "vitest": "^5.1.2"
   }
 }
