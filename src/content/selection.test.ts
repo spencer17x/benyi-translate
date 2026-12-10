@@ -111,4 +111,98 @@ describe("selection translation", () => {
       runtime.Translator = previousTranslator;
     }
   });
+
+  it("reuses the translator after the popover closes and translates again", async () => {
+    const { dom, document, view, readCard } = setupSelectionDom();
+    const runtime = installChromeLikeTranslator();
+
+    try {
+      const controller = initializeSelectionTranslation(document, view);
+      await controller.translate("Hello world");
+      expect(readCard().result).toBe("译:Hello world");
+
+      // A right-click elsewhere closes the popover before the context menu translates again.
+      document.body.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true }));
+      await controller.translate("Second selection");
+
+      expect(readCard()).toMatchObject({
+        result: "译:Second selection",
+        status: expect.any(String),
+      });
+      expect(readCard().status).not.toBe("正在翻译选中文本…");
+      expect(runtime.create).toHaveBeenCalledTimes(1);
+      controller.dispose();
+    } finally {
+      runtime.restore();
+    }
+  });
+
+  it("shows an error instead of hanging when the translator is destroyed unexpectedly", async () => {
+    const { document, view, readCard } = setupSelectionDom();
+    const runtime = installChromeLikeTranslator();
+
+    try {
+      const controller = initializeSelectionTranslation(document, view);
+      await controller.translate("Hello world");
+      runtime.destroyAll();
+
+      await controller.translate("After destroy");
+      expect(readCard().status).toBe("翻译未完成");
+
+      await controller.translate("Retry text");
+      expect(readCard().result).toBe("译:Retry text");
+      expect(runtime.create).toHaveBeenCalledTimes(2);
+      controller.dispose();
+    } finally {
+      runtime.restore();
+    }
+  });
 });
+
+function setupSelectionDom() {
+  const dom = new JSDOM("<!doctype html><body><p>Source</p></body>");
+  const document = dom.window.document;
+  const view = dom.window as unknown as Window;
+  // The popover uses a closed shadow root; open it so the test can read what the user sees.
+  const attachShadow = dom.window.Element.prototype.attachShadow;
+  dom.window.Element.prototype.attachShadow = function (init: ShadowRootInit) {
+    return attachShadow.call(this, { ...init, mode: "open" });
+  };
+  const readCard = () => {
+    const root = document.querySelector<HTMLElement>("[data-benyi-root='selection']")?.shadowRoot;
+    return {
+      status: root?.querySelector(".status")?.textContent ?? "",
+      result: root?.querySelector(".result")?.textContent ?? "",
+    };
+  };
+  return { dom, document, view, readCard };
+}
+
+/** Mimics Chrome: aborting the signal passed to create() destroys the created translator. */
+function installChromeLikeTranslator() {
+  const live = new Set<{ destroyed: boolean }>();
+  const create = vi.fn(async (options?: { signal?: AbortSignal }) => {
+    const state = { destroyed: false };
+    live.add(state);
+    options?.signal?.addEventListener("abort", () => (state.destroyed = true));
+    return {
+      translate: vi.fn(async (input: string) => {
+        if (state.destroyed) throw new DOMException("The translator was destroyed", "AbortError");
+        return `译:${input}`;
+      }),
+      destroy: () => (state.destroyed = true),
+    };
+  });
+  const runtime = globalThis as unknown as { Translator?: unknown };
+  const previous = runtime.Translator;
+  runtime.Translator = { availability: vi.fn(async () => "available"), create };
+  return {
+    create,
+    destroyAll() {
+      for (const state of live) state.destroyed = true;
+    },
+    restore() {
+      runtime.Translator = previous;
+    },
+  };
+}

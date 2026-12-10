@@ -1,3 +1,4 @@
+import { abortError, untilAborted } from "../shared/abort";
 import { isProbablyChinese, normalizeText } from "../shared/text";
 import { MAX_SELECTION_CHARACTERS } from "../shared/protocol";
 import { translateText } from "../translation/translate";
@@ -68,7 +69,12 @@ export function initializeSelectionTranslation(
   const ui = createSelectionUi(document, view);
   let currentText = "";
   let currentRect = fallbackRect(view);
+  // The translator outlives individual requests: Chrome destroys an object when the signal given
+  // to its create() call aborts, so creation uses its own controller that only pagehide/dispose
+  // abort. Requests merely stop waiting when they are cancelled.
   let translator: Translator | undefined;
+  let translatorCreation: Promise<Translator> | undefined;
+  let creationController: AbortController | undefined;
   let activeController: AbortController | undefined;
   let copyResetTimer: number | undefined;
 
@@ -155,21 +161,49 @@ export function initializeSelectionTranslation(
     activeController = controller;
     ui.showLoading(currentText, currentRect, "正在准备本地翻译…");
 
+    let localTranslator: Translator | undefined;
     try {
-      const localTranslator = await prepareTranslator(controller.signal);
+      localTranslator = await untilAborted(prepareTranslator(), controller.signal);
+      if (activeController !== controller) return;
       ui.showProgress(1, "正在翻译选中文本…");
-      const translatedText = await translateText(localTranslator, currentText, controller.signal);
+      const translatedText = await untilAborted(
+        translateText(localTranslator, currentText, controller.signal),
+        controller.signal,
+      );
       if (activeController !== controller) return;
       ui.showResult(translatedText);
     } catch (error) {
-      if (isAbortError(error) || activeController !== controller) return;
+      // Only a cancellation this popover requested is silent; anything else must leave the
+      // loading state, including an AbortError from a translator that was destroyed underneath us.
+      if (controller.signal.aborted || activeController !== controller) return;
+      if (localTranslator) discardTranslator(localTranslator);
       ui.showError(selectionErrorMessage(error));
     }
   }
 
-  async function prepareTranslator(signal: AbortSignal): Promise<Translator> {
-    if (translator) return translator;
+  function prepareTranslator(): Promise<Translator> {
+    if (translator) return Promise.resolve(translator);
+    if (!translatorCreation) {
+      const creation = createTranslator();
+      translatorCreation = creation;
+      void creation.then(
+        (created) => {
+          if (translatorCreation === creation) translator = created;
+        },
+        () => undefined,
+      );
+      void creation.finally(() => {
+        if (translatorCreation === creation) translatorCreation = undefined;
+      });
+    }
+    return translatorCreation;
+  }
+
+  async function createTranslator(): Promise<Translator> {
     if (!("Translator" in globalThis)) throw new SelectionTranslationError("API_UNSUPPORTED");
+    const controller = new AbortController();
+    creationController = controller;
+    const { signal } = controller;
 
     const availability = await Translator.availability({
       sourceLanguage: SOURCE_LANGUAGE,
@@ -194,10 +228,20 @@ export function initializeSelectionTranslation(
     });
     if (signal.aborted) {
       created.destroy();
-      throw new DOMException("Cancelled", "AbortError");
+      throw abortError("Cancelled");
     }
-    translator = created;
+    if (creationController === controller) creationController = undefined;
     return created;
+  }
+
+  function discardTranslator(target: Translator): void {
+    if (translator !== target) return;
+    translator = undefined;
+    try {
+      target.destroy();
+    } catch {
+      // Already destroyed.
+    }
   }
 
   async function copyTranslation(): Promise<void> {
@@ -222,6 +266,9 @@ export function initializeSelectionTranslation(
 
   function suspend(): void {
     closePopover();
+    creationController?.abort();
+    creationController = undefined;
+    translatorCreation = undefined;
     translator?.destroy();
     translator = undefined;
   }
@@ -469,10 +516,6 @@ function element<K extends keyof HTMLElementTagNameMap>(
 
 function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(Math.max(value, minimum), maximum);
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
 }
 
 class SelectionTranslationError extends Error {

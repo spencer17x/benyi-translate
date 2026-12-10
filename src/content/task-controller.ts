@@ -1,3 +1,4 @@
+import { untilAborted } from "../shared/abort";
 import { createId } from "../shared/id";
 import {
   PROTOCOL_VERSION,
@@ -706,15 +707,6 @@ export class PageTaskController {
       taskId: this.activeTask.taskId,
     };
   }
-}
-
-function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"));
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = (): void => reject(new DOMException("Aborted", "AbortError"));
-    signal.addEventListener("abort", onAbort, { once: true });
-    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
-  });
 }
 
 function taskAcceptsDynamicContent(task: PageTask): boolean {
