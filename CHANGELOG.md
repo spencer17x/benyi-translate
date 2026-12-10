@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.1.3](https://github.com/spencer17x/benyi-translate/compare/v0.1.2...v0.1.3) (2026-12-10)
+
+
+### Bug Fixes
+
+* **content:** fix translation lifecycle bugs and refactor content pipeline ([e83f125](https://github.com/spencer17x/benyi-translate/commit/e83f125e71d59ac2107a3ddf8619d2c1f7f0af92))
+* **content:** keep dynamic content during preparation and translate nested items ([761584a](https://github.com/spencer17x/benyi-translate/commit/761584aca1d38014fcd972d1137a2f03f0f4c767))
+* **content:** keep selection translator alive across requests ([b201d75](https://github.com/spencer17x/benyi-translate/commit/b201d750b0a1efaebb1bae58368d52ad49ec9f8c))
+* **content:** keep translations on anchor jumps and after bfcache restore ([d1e7f3f](https://github.com/spencer17x/benyi-translate/commit/d1e7f3ff4d342b78b7fcb695d691180ef1a3011e))
+* **content:** scope task failures and stop redundant model preparation ([96d3704](https://github.com/spencer17x/benyi-translate/commit/96d3704c4551fc36eb5b0cb7ad78024d45dff126))
+* **content:** serialize page inference and polish colors, panel sync and selection ([3fe9278](https://github.com/spencer17x/benyi-translate/commit/3fe927820f050d2552c1bc0842a42e84fe1118f1))
+* **content:** time out hung segments, recover lost translators and retry failures ([95593a1](https://github.com/spencer17x/benyi-translate/commit/95593a120088ab2a6af58ab4a779eb7610028c02))
+* **content:** unblock resumed translation and stabilize list item hashes ([5d69439](https://github.com/spencer17x/benyi-translate/commit/5d69439d9e94c3e363c5fcf3104aee6c58badb31))
+* **sidepanel:** send task controls with full task identity ([60c5301](https://github.com/spencer17x/benyi-translate/commit/60c53013c28b482ec4d565b77bb73a1dece3aff3))
+
 ## [0.1.2](https://github.com/spencer17x/benyi-translate/compare/v0.1.1...v0.1.2) (2026-07-27)
 
 
