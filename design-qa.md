@@ -1,10 +1,12 @@
 # Benyi Side Panel Design QA
 
-- Source visual truth: `/Users/17a/.codex/generated_images/019f5a45-dae9-7612-a210-23d226857602/exec-afe71d9b-5414-412e-8dba-6d0fa8fb138e.png`
-- Normalized source: `/tmp/benyi-reference-340.png`
-- Final implementation screenshot: `/var/folders/hl/d5hg44c53b958y88jbqlwdw00000gn/T/com.openai.sky.CUAService/Chrome Screenshot 2026-07-15 at 4.39.35 PM.jpeg`
-- Focused active-state crop: `/tmp/benyi-sidepanel-active-final.jpg`
-- Focused shortcut crop: `/tmp/benyi-sidepanel-shortcuts-final.jpg`
+> Evidence images were captured locally during the review and are not stored in this repository; they are referenced by file name only.
+
+- Source visual truth: generated concept image
+- Normalized source: `benyi-reference-340.png`
+- Final implementation screenshot: `Chrome Screenshot 2026-07-15 at 4.39.35 PM.jpeg`
+- Focused active-state crop: `benyi-sidepanel-active-final.jpg`
+- Focused shortcut crop: `benyi-sidepanel-shortcuts-final.jpg`
 - Viewport: Chrome side panel at 340 px content width; 650 px focused visible height
 - State: English to Simplified Chinese, active translation, bilingual display
 
@@ -16,8 +18,8 @@ The Chrome-owned side-panel header remains above the extension UI, so the implem
 
 ## Focused region comparison evidence
 
-- Task card: `/tmp/benyi-sidepanel-active-final.jpg` confirms readable hierarchy, consistent 22 px card radius, restrained border/shadow, active status dot, determinate progress, one visible primary action, secondary cancel action, segmented display control, inline metrics, and undo row.
-- Shortcut surface: `/tmp/benyi-sidepanel-shortcuts-final.jpg` confirms the expanded disclosure, six command rows, assigned/unassigned styling, keycaps, Tabler keyboard icon, management action, and footer copy without clipping or horizontal overflow.
+- Task card: `benyi-sidepanel-active-final.jpg` confirms readable hierarchy, consistent 22 px card radius, restrained border/shadow, active status dot, determinate progress, one visible primary action, secondary cancel action, segmented display control, inline metrics, and undo row.
+- Shortcut surface: `benyi-sidepanel-shortcuts-final.jpg` confirms the expanded disclosure, six command rows, assigned/unassigned styling, keycaps, Tabler keyboard icon, management action, and footer copy without clipping or horizontal overflow.
 
 ## Required fidelity surfaces
 
@@ -32,19 +34,19 @@ The Chrome-owned side-panel header remains above the extension UI, so the implem
 
 ### Iteration 1
 
-- Evidence: `/tmp/benyi-sidepanel-active-v1.jpg`
+- Evidence: `benyi-sidepanel-active-v1.jpg`
 - [P2] The first implementation omitted the concept's consistent scan icons, making privacy, metrics, undo, and shortcut regions slower to parse.
 - Fix: added a small curated set of Tabler outline icons, copied only those assets during build, included the upstream MIT license, and aligned their sizing and state treatment in the existing layout.
 
 ### Iteration 2
 
-- Evidence: `/var/folders/hl/d5hg44c53b958y88jbqlwdw00000gn/T/com.openai.sky.CUAService/Chrome Screenshot 2026-07-15 at 4.37.26 PM.jpeg`
+- Evidence: `Chrome Screenshot 2026-07-15 at 4.37.26 PM.jpeg`
 - [P1] Author-level flex styling overrode the native `hidden` attribute, exposing both start and pause controls during translation.
 - Fix: added a global `[hidden] { display: none !important; }` safeguard and reloaded the unpacked extension.
 
 ### Final verification
 
-- Evidence: `/tmp/benyi-sidepanel-active-final.jpg` and `/tmp/benyi-sidepanel-shortcuts-final.jpg`
+- Evidence: `benyi-sidepanel-active-final.jpg` and `benyi-sidepanel-shortcuts-final.jpg`
 - The active state shows only pause and cancel, with no duplicate start action. The task card, display mode, metrics, undo row, shortcut disclosure, keycap states, and packaged icons render correctly at the tested width.
 - No actionable P0, P1, or P2 findings remain.
 
