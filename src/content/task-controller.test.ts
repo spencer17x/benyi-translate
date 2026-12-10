@@ -778,4 +778,28 @@ describe("PageTaskController", () => {
     expect(document.querySelectorAll("[data-benyi-translation]")).toHaveLength(1);
     controller.dispose();
   });
+
+  it("remembers the chosen display mode across undo for the panel and the next task", async () => {
+    const { document, view } = setupDom("<p>Hello world.</p>");
+    const messages: PageToPanelMessage[] = [];
+    const controller = new PageTaskController({
+      document,
+      view,
+      supportedSelector: SEMANTIC_TEXT_SELECTOR,
+      engine: createFakeEngine(),
+      postToPanel: (message) => messages.push(message),
+    });
+    controller.setTrustedTabId(1);
+
+    await controller.handlePageCommand("translate-page");
+    controller.setDisplayMode("translation");
+    controller.undoPage();
+
+    const idleState = [...messages].reverse().find((message) => message.type === "PAGE_STATE");
+    expect(idleState).toMatchObject({ status: "idle", mode: "translation" });
+
+    await controller.handlePageCommand("translate-page");
+    expect(document.documentElement.getAttribute("data-benyi-mode")).toBe("translation");
+    controller.dispose();
+  });
 });

@@ -1,3 +1,4 @@
+import type { InferenceScheduler } from "../translation/scheduler";
 import { translateText, type TranslationAdapter } from "../translation/translate";
 
 export const SOURCE_LANGUAGE = "en";
@@ -26,6 +27,7 @@ export type ChromeLanguageRuntime = {
 
 export function createPageTranslationEngine(
   runtime: ChromeLanguageRuntime = globalThis as unknown as ChromeLanguageRuntime,
+  scheduler?: InferenceScheduler,
 ): PageTranslationEngine {
   let pageTranslator: (TranslationAdapter & { destroy(): void }) | undefined;
   let pageDetector: LanguageDetector | undefined;
@@ -110,8 +112,11 @@ export function createPageTranslationEngine(
   }
 
   async function translate(sourceText: string, signal: AbortSignal): Promise<string> {
-    if (!pageTranslator) throw new PageTranslationError("API_UNSUPPORTED");
-    return translateText(pageTranslator, sourceText, signal);
+    const translator = pageTranslator;
+    if (!translator) throw new PageTranslationError("API_UNSUPPORTED");
+    const work = (): Promise<string> => translateText(translator, sourceText, signal);
+    // Page segments yield to selection requests that share the page's inference slot.
+    return scheduler ? scheduler.run(work, { priority: "background", signal }) : work();
   }
 
   function destroy(): void {

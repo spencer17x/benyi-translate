@@ -1,6 +1,7 @@
 import { abortError, untilAborted } from "../shared/abort";
 import { isProbablyChinese, normalizeText } from "../shared/text";
 import { MAX_SELECTION_CHARACTERS } from "../shared/protocol";
+import type { InferenceScheduler } from "../translation/scheduler";
 import { translateText } from "../translation/translate";
 
 export { MAX_SELECTION_CHARACTERS };
@@ -32,6 +33,7 @@ export type SelectionUi = {
   showResult(translatedText: string): void;
   showError(message: string, retry?: boolean): void;
   setCopyLabel(label: string): void;
+  isCardOpen(): boolean;
   hide(): void;
   destroy(): void;
 };
@@ -62,9 +64,15 @@ export function positionPopover(
   return { left, top };
 }
 
+export type SelectionTranslationOptions = {
+  /** Shared with page translation so only one on-device inference runs at a time. */
+  scheduler?: InferenceScheduler;
+};
+
 export function initializeSelectionTranslation(
   document: Document = globalThis.document,
   view: Window = globalThis.window,
+  options: SelectionTranslationOptions = {},
 ): SelectionTranslationController {
   const ui = createSelectionUi(document, view);
   let currentText = "";
@@ -97,7 +105,12 @@ export function initializeSelectionTranslation(
   };
 
   const closeOnViewportChange = (event: Event): void => {
-    if (event.type === "scroll" && event.composedPath().includes(ui.host)) return;
+    if (event.type === "scroll") {
+      if (event.composedPath().includes(ui.host)) return;
+      // The card is fixed in the viewport: keep it, and any translation it is waiting for, while
+      // the page scrolls. Only the floating trigger is tied to the selection's position.
+      if (ui.isCardOpen()) return;
+    }
     closePopover();
   };
 
@@ -127,6 +140,12 @@ export function initializeSelectionTranslation(
 
   function showButtonForCurrentSelection(): void {
     const selection = document.getSelection();
+    // Editing text is not reading it: no trigger inside form fields or editable regions. The
+    // context menu and the keyboard command still translate such selections on request.
+    if (isEditableSelection(document, selection)) {
+      if (!ui.isCardOpen()) ui.hide();
+      return;
+    }
     const validation = validateSelectionText(selection?.toString() ?? "");
     if (!validation.ok) {
       ui.hide();
@@ -163,11 +182,17 @@ export function initializeSelectionTranslation(
 
     let localTranslator: Translator | undefined;
     try {
-      localTranslator = await untilAborted(prepareTranslator(), controller.signal);
+      const translator = await untilAborted(prepareTranslator(), controller.signal);
+      localTranslator = translator;
       if (activeController !== controller) return;
       ui.showProgress(1, "正在翻译选中文本…");
+      const text = currentText;
+      const work = (): Promise<string> => translateText(translator, text, controller.signal);
+      // The user is waiting: run ahead of queued page segments, after the one in progress.
       const translatedText = await untilAborted(
-        translateText(localTranslator, currentText, controller.signal),
+        options.scheduler
+          ? options.scheduler.run(work, { priority: "user", signal: controller.signal })
+          : work(),
         controller.signal,
       );
       if (activeController !== controller) return;
@@ -411,6 +436,10 @@ export function createSelectionUi(
     copyButton.textContent = label;
   }
 
+  function isCardOpen(): boolean {
+    return !host.hidden && !card.hidden;
+  }
+
   function hide(): void {
     host.hidden = true;
     translateButton.hidden = true;
@@ -433,9 +462,21 @@ export function createSelectionUi(
     showResult,
     showError,
     setCopyLabel,
+    isCardOpen,
     hide,
     destroy,
   };
+}
+
+const EDITABLE_SELECTOR =
+  "input, textarea, [contenteditable=''], [contenteditable='true'], [contenteditable='plaintext-only']";
+
+export function isEditableSelection(document: Document, selection: Selection | null): boolean {
+  const active = document.activeElement;
+  if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) return true;
+  const node = selection?.anchorNode;
+  const element = node?.nodeType === 1 ? (node as Element) : node?.parentElement;
+  return Boolean(element?.closest(EDITABLE_SELECTOR));
 }
 
 function selectionRect(selection: Selection | null, view: Window): DOMRect {

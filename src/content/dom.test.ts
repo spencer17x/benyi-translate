@@ -96,6 +96,31 @@ describe("safe translation rendering", () => {
     );
   });
 
+  it("picks the default translation color from the page background, not the system theme", () => {
+    const light = new JSDOM("<!doctype html><body style='background: #ffffff'><p>Text</p></body>");
+    applyTranslationColor(light.window.document, undefined);
+    const lightStyle = light.window.document.getElementById(STYLE_ID)?.textContent ?? "";
+    expect(lightStyle).toContain("color: #24683a !important");
+    expect(lightStyle).not.toContain("prefers-color-scheme");
+
+    const dark = new JSDOM(
+      "<!doctype html><body style='background: rgb(20, 22, 24)'><p>Text</p></body>",
+    );
+    applyTranslationColor(dark.window.document, undefined);
+    expect(dark.window.document.getElementById(STYLE_ID)?.textContent).toContain(
+      "color: #72c68b !important",
+    );
+
+    // A transparent body falls back to the root element's background.
+    const rootDark = new JSDOM(
+      "<!doctype html><html style='background-color: #101010'><body><p>Text</p></body></html>",
+    );
+    applyTranslationColor(rootDark.window.document, undefined);
+    expect(rootDark.window.document.getElementById(STYLE_ID)?.textContent).toContain(
+      "color: #72c68b !important",
+    );
+  });
+
   it("renders a non-layout-blocking task notice and removes it when idle", () => {
     const dom = new JSDOM("<!doctype html><body></body>");
     const progress = { total: 5, completed: 2, failed: 1, skipped: 0 };

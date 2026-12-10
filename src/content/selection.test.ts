@@ -7,6 +7,7 @@ import {
   positionPopover,
   validateSelectionText,
 } from "./selection";
+import { InferenceScheduler } from "../translation/scheduler";
 
 describe("selection translation", () => {
   it("accepts and normalizes readable English text", () => {
@@ -54,15 +55,15 @@ describe("selection translation", () => {
     expect(ui.host.shadowRoot?.querySelector("img")).toBeNull();
   });
 
-  it("keeps the popover open when scrolling inside the card and closes it on page scroll", async () => {
-    const dom = new JSDOM("<!doctype html><body><p>Source</p></body>");
+  it("keeps an open card on page scroll but hides the floating trigger", async () => {
+    const dom = new JSDOM("<!doctype html><body><p id='source'>Source text</p></body>");
     const document = dom.window.document;
     const view = dom.window as unknown as Window;
+    stubRangeRects(dom);
     const controller = initializeSelectionTranslation(document, view);
+    const host = document.querySelector<HTMLElement>("[data-benyi-root='selection']");
 
     await controller.translate("   ");
-    const host = document.querySelector<HTMLElement>("[data-benyi-root='selection']");
-    expect(host).not.toBeNull();
     expect(host?.hidden).toBe(false);
 
     const internalScroll = new dom.window.Event("scroll", { bubbles: false, composed: true });
@@ -70,12 +71,39 @@ describe("selection translation", () => {
     host?.dispatchEvent(internalScroll);
     expect(host?.hidden).toBe(false);
 
+    // The card is fixed in the viewport, so a page scroll must not close it.
+    document.dispatchEvent(new dom.window.Event("scroll", { bubbles: false }));
+    expect(host?.hidden).toBe(false);
+
+    // Close the card, then show only the trigger: a page scroll hides it.
+    document.body.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true }));
+    selectText(dom, document.getElementById("source") as HTMLElement);
+    document.dispatchEvent(new dom.window.Event("pointerup"));
+    await vi.waitFor(() => expect(host?.hidden).toBe(false));
     document.dispatchEvent(new dom.window.Event("scroll", { bubbles: false }));
     expect(host?.hidden).toBe(true);
 
     controller.dispose();
     expect(document.querySelector("[data-benyi-root='selection']")).toBeNull();
   });
+
+  it("does not show the trigger for selections inside editable regions", async () => {
+    const dom = new JSDOM(
+      "<!doctype html><body><div id='editor' contenteditable='true'>Draft text</div></body>",
+    );
+    const document = dom.window.document;
+    stubRangeRects(dom);
+    const controller = initializeSelectionTranslation(document, dom.window as unknown as Window);
+    const host = document.querySelector<HTMLElement>("[data-benyi-root='selection']");
+
+    selectText(dom, document.getElementById("editor") as HTMLElement);
+    document.dispatchEvent(new dom.window.Event("pointerup"));
+    await new Promise((resolve) => dom.window.setTimeout(resolve, 5));
+
+    expect(host?.hidden).toBe(true);
+    controller.dispose();
+  });
+
   it("keeps selection translation usable after a back/forward cache pagehide", async () => {
     const dom = new JSDOM("<!doctype html><body><p>Source</p></body>");
     const document = dom.window.document;
@@ -157,6 +185,32 @@ describe("selection translation", () => {
       runtime.restore();
     }
   });
+
+  it("waits for the page's running inference instead of translating concurrently", async () => {
+    const { document, view, readCard } = setupSelectionDom();
+    const runtime = installChromeLikeTranslator();
+    const scheduler = new InferenceScheduler();
+    let releasePageSegment: (() => void) | undefined;
+    const pageSegment = scheduler.run(
+      () => new Promise<void>((resolve) => (releasePageSegment = resolve)),
+      { priority: "background" },
+    );
+
+    try {
+      const controller = initializeSelectionTranslation(document, view, { scheduler });
+      const translating = controller.translate("Hello world");
+      await vi.waitFor(() => expect(scheduler.pending).toBe(1));
+      expect(readCard().result).toBe("");
+
+      releasePageSegment?.();
+      await pageSegment;
+      await translating;
+      expect(readCard().result).toBe("译:Hello world");
+      controller.dispose();
+    } finally {
+      runtime.restore();
+    }
+  });
 });
 
 function setupSelectionDom() {
@@ -205,4 +259,24 @@ function installChromeLikeTranslator() {
       runtime.Translator = previous;
     },
   };
+}
+
+function stubRangeRects(dom: JSDOM): void {
+  const rect = new dom.window.DOMRect(20, 20, 100, 20);
+  Object.defineProperty(dom.window.Range.prototype, "getBoundingClientRect", {
+    configurable: true,
+    value: () => rect,
+  });
+  Object.defineProperty(dom.window.Range.prototype, "getClientRects", {
+    configurable: true,
+    value: () => ({ length: 1, item: () => rect }),
+  });
+}
+
+function selectText(dom: JSDOM, element: HTMLElement): void {
+  const range = dom.window.document.createRange();
+  range.selectNodeContents(element);
+  const selection = dom.window.document.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
 }

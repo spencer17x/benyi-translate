@@ -72,7 +72,26 @@ for (const button of modeButtons) {
   });
 }
 
-chrome.tabs.onActivated.addListener(scheduleConnection);
+let panelWindowId: number | undefined;
+void chrome.windows
+  .getCurrent()
+  .then((window) => {
+    panelWindowId = window.id;
+  })
+  .catch(() => undefined);
+
+// Each window has its own panel: ignore tab switches in other windows.
+chrome.tabs.onActivated.addListener(({ windowId }) => {
+  if (panelWindowId !== undefined && windowId !== panelWindowId) return;
+  scheduleConnection();
+});
+// After a reload the first reconnect can fail while the page is still loading; retry once the
+// active tab has finished loading.
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (tabId !== activeTabId || changeInfo.status !== "complete") return;
+  if (activePort || connectionInFlight) return;
+  scheduleConnection();
+});
 scheduleConnection();
 void renderShortcutHints();
 void loadTranslationColorPreference();

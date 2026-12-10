@@ -103,6 +103,8 @@ export class PageTaskController {
   private pageId = createId();
   private trustedTabId: number | undefined;
   private activeTask: PageTask | undefined;
+  /** The last display mode the user chose; it outlives undo so the next task reuses it. */
+  private preferredMode: DisplayMode = "bilingual";
   private segmentCounter = 0;
   private taskNoticeTimer: number | undefined;
   private modelReleaseTimer: number | undefined;
@@ -165,7 +167,7 @@ export class PageTaskController {
             taskId: createId(),
             sourceLanguage: "en",
             targetLanguage: "zh",
-            mode: this.activeTask?.mode ?? "bilingual",
+            mode: this.activeTask?.mode ?? this.preferredMode,
           });
         } else {
           this.undoPage();
@@ -198,6 +200,7 @@ export class PageTaskController {
   async startTask(options: StartTaskOptions): Promise<void> {
     await this.options.preferencesReady;
     if (this.activeTask?.taskId !== options.taskId) this.undoPage(false);
+    this.preferredMode = options.mode;
 
     this.activeTask = {
       taskId: options.taskId,
@@ -276,6 +279,7 @@ export class PageTaskController {
     if (message && !this.matchesActiveTask(message)) return;
     if (!this.activeTask) return;
     this.activeTask.mode = mode;
+    this.preferredMode = mode;
     applyDisplayMode(this.options.document, mode);
     this.sendPageState();
   }
@@ -377,7 +381,7 @@ export class PageTaskController {
           tabId: this.trustedTabId,
           pageId: this.pageId,
           status: "idle",
-          mode: "bilingual",
+          mode: this.preferredMode,
           progress: emptyProgress(),
         };
 

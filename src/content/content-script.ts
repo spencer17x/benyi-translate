@@ -17,6 +17,7 @@ import { observePageNavigation } from "./navigation";
 import { isExtensionNode } from "./scanner";
 import { initializeSelectionTranslation } from "./selection";
 import { PageTaskController } from "./task-controller";
+import { InferenceScheduler } from "../translation/scheduler";
 
 declare global {
   var __benyiContentScriptInstance: { buildId: string; dispose(): void } | undefined;
@@ -34,7 +35,11 @@ if (globalThis.__benyiContentScriptInstance?.buildId !== __BENYI_BUILD_ID__) {
 
 function initializeContentScript(): () => void {
   const supportedSelector = candidateSelector(location.hostname);
-  const selectionTranslation = initializeSelectionTranslation();
+  // One inference at a time per page, shared by page and selection translation (PAGE-03).
+  const inferenceScheduler = new InferenceScheduler();
+  const selectionTranslation = initializeSelectionTranslation(document, window, {
+    scheduler: inferenceScheduler,
+  });
   let activePort: chrome.runtime.Port | undefined;
   let mutationTimer: number | undefined;
   let translationColor: string | undefined;
@@ -45,7 +50,7 @@ function initializeContentScript(): () => void {
     document,
     view: window,
     supportedSelector,
-    engine: createPageTranslationEngine(),
+    engine: createPageTranslationEngine(undefined, inferenceScheduler),
     getTranslationColor: () => translationColor,
     preferencesReady,
     postToPanel,
