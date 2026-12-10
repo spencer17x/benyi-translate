@@ -50,7 +50,7 @@ describe("translationToggleAction", () => {
     ["paused", "undo"],
     ["cancelled", "undo"],
     ["completed", "undo"],
-    ["failed", "undo"],
+    ["failed", "start"],
   ] satisfies [TaskStatus, "start" | "undo"][])("maps %s to %s", (status, expected) => {
     expect(translationToggleAction(status)).toBe(expected);
   });

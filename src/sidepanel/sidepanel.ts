@@ -401,7 +401,9 @@ function renderControls(): void {
   startButton.hidden = taskStatus === "translating" || taskStatus === "preparing";
   pauseButton.hidden = taskStatus !== "translating";
   cancelButton.hidden = !busy && taskStatus !== "paused";
-  undoButton.disabled = progress.completed === 0 || taskId === undefined;
+  // Any task can be undone, including a failed one with no translations: since clicking the
+  // toolbar icon retries a failed task, the panel is where its page notice is cleared.
+  undoButton.disabled = !connected || taskId === undefined || taskStatus === "idle";
   renderProgress();
 }
 
@@ -487,6 +489,8 @@ function errorCodeMessage(code: string): string {
       return "部分段落超过本地翻译能力的输入限制。";
     case "TRANSLATION_CANCELLED":
       return "翻译已取消。";
+    case "TRANSLATION_TIMEOUT":
+      return "本地翻译长时间无响应，请点击“重新翻译”重试。";
     case "USER_ACTIVATION_REQUIRED":
       return "首次下载本地语言资源需要再次点击工具栏中的本译图标。";
     default:

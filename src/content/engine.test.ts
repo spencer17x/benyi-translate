@@ -126,5 +126,6 @@ describe("PageTranslationEngine", () => {
       "USER_ACTIVATION_REQUIRED",
     );
     expect(errorCode(new DOMException("Offline", "NetworkError"))).toBe("MODEL_DOWNLOAD_FAILED");
+    expect(errorCode(new DOMException("Too slow", "TimeoutError"))).toBe("TRANSLATION_TIMEOUT");
   });
 });

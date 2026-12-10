@@ -23,6 +23,9 @@ export type TranslationToggleAction = "start" | "undo";
 export function translationToggleAction(status: TaskStatus): TranslationToggleAction {
   switch (status) {
     case "idle":
+    // A failed task is retried, so "click the icon again" recovers it (for example when the
+    // first model download needed a user gesture); undo stays available from the panel.
+    case "failed":
       return "start";
     case "collecting":
     case "preparing":
@@ -30,7 +33,6 @@ export function translationToggleAction(status: TaskStatus): TranslationToggleAc
     case "paused":
     case "cancelled":
     case "completed":
-    case "failed":
       return "undo";
   }
 }

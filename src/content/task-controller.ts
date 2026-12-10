@@ -46,6 +46,10 @@ import {
 const SAMPLE_LIMIT = 4_000;
 /** How long a completed task keeps its translator for dynamic content before releasing it. */
 export const DEFAULT_MODEL_IDLE_RELEASE_MS = 60_000;
+/** Longest wait for one segment; a hung on-device call must not stall the task forever. */
+export const DEFAULT_SEGMENT_TIMEOUT_MS = 60_000;
+/** Consecutive translator recoveries allowed before the task is reported as failed. */
+export const MAX_MODEL_RECOVERIES = 2;
 
 type SegmentStatus = "queued" | "sent" | "translated" | "failed" | "cancelled";
 
@@ -68,6 +72,8 @@ type PageTask = {
   sourceMatchesTarget?: boolean;
   /** Set once the page language was approved, so later model preparation skips detection. */
   sourceVerified?: boolean;
+  /** Translator recoveries since the last successful segment. */
+  modelRecoveries: number;
   segments: Map<string, SegmentState>;
 };
 
@@ -90,6 +96,7 @@ export type PageTaskControllerOptions = {
   preferencesReady?: Promise<void>;
   postToPanel?: (message: PageToPanelMessage) => void;
   modelIdleReleaseMs?: number;
+  segmentTimeoutMs?: number;
 };
 
 export class PageTaskController {
@@ -198,6 +205,7 @@ export class PageTaskController {
       targetLanguage: options.targetLanguage,
       status: "collecting",
       mode: options.mode,
+      modelRecoveries: 0,
       segments: new Map(),
     };
     applyDisplayMode(this.options.document, options.mode);
@@ -236,8 +244,12 @@ export class PageTaskController {
     if (!this.matchesActiveTask(message) || this.activeTask?.status !== "collecting") return;
 
     this.reconcileCandidates(candidates, true);
+    // Resuming also retries segments that failed earlier (for example after a timeout).
+    this.activeTask.modelRecoveries = 0;
     for (const state of this.activeTask.segments.values()) {
-      if (state.status === "sent" || state.status === "cancelled") state.status = "queued";
+      if (state.status === "sent" || state.status === "cancelled" || state.status === "failed") {
+        state.status = "queued";
+      }
     }
 
     await this.prepareAndTranslate(message);
@@ -531,10 +543,12 @@ export class PageTaskController {
     }
 
     this.processing = true;
+    const task = this.activeTask;
     let stoppedByAbort = false;
+    let recovery: { error: unknown } | undefined;
     try {
-      while (this.activeTask?.status === "translating") {
-        const state = this.selectNextQueuedSegment(this.activeTask);
+      while (this.activeTask === task && task.status === "translating") {
+        const state = this.selectNextQueuedSegment(task);
         if (!state) break;
 
         state.status = "sent";
@@ -542,33 +556,55 @@ export class PageTaskController {
         this.translationController = controller;
         const expectedHash = state.input.contentHash;
         const expectedSegmentId = state.input.segmentId;
+        let timedOut = false;
+        const timeoutTimer = this.options.view.setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, this.options.segmentTimeoutMs ?? DEFAULT_SEGMENT_TIMEOUT_MS);
 
         try {
           // Stop waiting as soon as the work is aborted, even if the engine ignores the signal,
-          // so a pause or restart never leaves this loop holding the processing flag.
+          // so a pause, restart or timeout never leaves this loop holding the processing flag.
           const translatedText = await untilAborted(
             this.options.engine.translate(state.input.sourceText, controller.signal),
             controller.signal,
           );
+          task.modelRecoveries = 0;
           this.applySegmentOutcome(expectedSegmentId, expectedHash, {
             status: "translated",
             translatedText,
           });
         } catch (error) {
+          if (timedOut) {
+            // The segment is reported as failed (resume retries it). The on-device call may still
+            // be busy, so replace the translator before continuing with the queue.
+            this.applySegmentOutcome(expectedSegmentId, expectedHash, { status: "failed" });
+            recovery = { error: new DOMException("Segment timed out", "TimeoutError") };
+            break;
+          }
           if (controller.signal.aborted) {
             if (state.status === "sent") state.status = "queued";
             stoppedByAbort = true;
             break;
           }
+          if (isTranslatorLostError(error)) {
+            // Chrome destroyed or evicted the model: requeue and prepare a new translator (TR-07).
+            if (state.status === "sent") state.status = "queued";
+            recovery = { error };
+            break;
+          }
           // An abort the controller did not request is a per-segment failure, not a stop signal.
           this.applySegmentOutcome(expectedSegmentId, expectedHash, { status: "failed" });
         } finally {
+          this.options.view.clearTimeout(timeoutTimer);
           if (this.translationController === controller) this.translationController = undefined;
         }
       }
 
       if (
-        this.activeTask?.status === "translating" &&
+        !recovery &&
+        this.activeTask === task &&
+        task.status === "translating" &&
         !Array.from(this.activeTask.segments.values()).some(
           (state) => state.status === "queued" || state.status === "sent",
         )
@@ -583,15 +619,34 @@ export class PageTaskController {
       this.processing = false;
     }
 
+    if (recovery && this.activeTask === task && task.status === "translating") {
+      await this.recoverTranslator(task, recovery.error);
+      return;
+    }
+
     // A resumed or restarted task may have asked to process segments while this loop was still
     // unwinding from the abort; its request returned early, so continue the work here.
     if (
-      stoppedByAbort &&
+      (stoppedByAbort || this.activeTask !== task) &&
       this.activeTask?.status === "translating" &&
       Array.from(this.activeTask.segments.values()).some((state) => state.status === "queued")
     ) {
       await this.processPendingSegments();
     }
+  }
+
+  private async recoverTranslator(task: PageTask, error: unknown): Promise<void> {
+    task.modelRecoveries += 1;
+    if (task.modelRecoveries > MAX_MODEL_RECOVERIES) {
+      this.failTask(task, error);
+      return;
+    }
+    // Release only the translator; the task keeps its status and segments, and prepares again
+    // (quietly, without language detection) before continuing with the queue.
+    this.cancelModelRelease();
+    this.options.engine.destroy();
+    if (this.trustedTabId === undefined) return;
+    await this.prepareAndTranslate(this.identity());
   }
 
   private selectNextQueuedSegment(task: PageTask): SegmentState | undefined {
@@ -762,6 +817,11 @@ export class PageTaskController {
       taskId: this.activeTask.taskId,
     };
   }
+}
+
+/** Errors Chrome raises when a translator was destroyed or its model is no longer usable. */
+function isTranslatorLostError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "InvalidStateError";
 }
 
 function taskAcceptsDynamicContent(task: PageTask): boolean {

@@ -639,4 +639,143 @@ describe("PageTaskController", () => {
     expect(parent.hasAttribute("data-benyi-source")).toBe(false);
     controller.dispose();
   });
+
+  it("fails a hung segment after the timeout, replaces the translator and retries it on resume", async () => {
+    const { document, view } = setupDom("<p>Hung paragraph.</p><p>Normal paragraph.</p>");
+    const prepare = vi.fn(async () => true);
+    let hang = true;
+    const translate = vi.fn(async (sourceText: string) => {
+      // Ignores the abort signal, like a stuck on-device call.
+      if (sourceText === "Hung paragraph." && hang) return new Promise<string>(() => undefined);
+      return `译:${sourceText}`;
+    });
+    const controller = new PageTaskController({
+      document,
+      view,
+      supportedSelector: SEMANTIC_TEXT_SELECTOR,
+      engine: createFakeEngine({ prepare, translate }),
+      segmentTimeoutMs: 20,
+    });
+    controller.setTrustedTabId(1);
+    const identity = { tabId: 1, pageId: controller.getPageId(), taskId: "task-timeout" };
+
+    await controller.startTask({
+      ...identity,
+      sourceLanguage: "en",
+      targetLanguage: "zh",
+      mode: "bilingual",
+    });
+
+    expect(controller.getStatus()).toBe("completed");
+    // The stuck translator was replaced before the rest of the queue continued.
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(prepare).toHaveBeenLastCalledWith(expect.objectContaining({ detectLanguage: false }));
+    expect(document.querySelectorAll("[data-benyi-translation]")).toHaveLength(1);
+
+    hang = false;
+    await controller.resumeTask(identity);
+    expect(controller.getStatus()).toBe("completed");
+    expect(document.querySelectorAll("[data-benyi-translation]")).toHaveLength(2);
+    controller.dispose();
+  });
+
+  it("prepares a new translator when Chrome destroyed the current one mid-task", async () => {
+    const { document, view } = setupDom("<p>First paragraph.</p><p>Second paragraph.</p>");
+    const prepare = vi.fn(async () => true);
+    let lost = true;
+    const translate = vi.fn(async (sourceText: string) => {
+      if (lost) {
+        lost = false;
+        throw new DOMException("The translator has been destroyed.", "InvalidStateError");
+      }
+      return `译:${sourceText}`;
+    });
+    const controller = new PageTaskController({
+      document,
+      view,
+      supportedSelector: SEMANTIC_TEXT_SELECTOR,
+      engine: createFakeEngine({ prepare, translate }),
+    });
+    controller.setTrustedTabId(1);
+
+    await controller.startTask({
+      tabId: 1,
+      pageId: controller.getPageId(),
+      taskId: "task-lost",
+      sourceLanguage: "en",
+      targetLanguage: "zh",
+      mode: "bilingual",
+    });
+
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(controller.getStatus()).toBe("completed");
+    expect(document.querySelectorAll("[data-benyi-translation]")).toHaveLength(2);
+    controller.dispose();
+  });
+
+  it("stops recovering and reports a failure when the translator keeps getting lost", async () => {
+    const { document, view } = setupDom("<p>Only paragraph.</p>");
+    const messages: PageToPanelMessage[] = [];
+    const prepare = vi.fn(async () => true);
+    const controller = new PageTaskController({
+      document,
+      view,
+      supportedSelector: SEMANTIC_TEXT_SELECTOR,
+      engine: createFakeEngine({
+        prepare,
+        translate: async () => {
+          throw new DOMException("Destroyed", "InvalidStateError");
+        },
+      }),
+      postToPanel: (message) => messages.push(message),
+    });
+    controller.setTrustedTabId(1);
+
+    await controller.startTask({
+      tabId: 1,
+      pageId: controller.getPageId(),
+      taskId: "task-lost-forever",
+      sourceLanguage: "en",
+      targetLanguage: "zh",
+      mode: "bilingual",
+    });
+
+    expect(controller.getStatus()).toBe("failed");
+    expect(prepare).toHaveBeenCalledTimes(3);
+    expect(messages.some((message) => message.type === "TASK_ERROR")).toBe(true);
+    controller.dispose();
+  });
+
+  it("retries a failed task when the toolbar command runs again", async () => {
+    const { document, view } = setupDom("<p>Hello world.</p>");
+    let needsGesture = true;
+    const engine = createFakeEngine({
+      prepare: async () => {
+        if (needsGesture) throw new DOMException("Needs a user gesture", "NotAllowedError");
+        return true;
+      },
+    });
+    const messages: PageToPanelMessage[] = [];
+    const controller = new PageTaskController({
+      document,
+      view,
+      supportedSelector: SEMANTIC_TEXT_SELECTOR,
+      engine,
+      postToPanel: (message) => messages.push(message),
+    });
+    controller.setTrustedTabId(1);
+
+    await controller.handlePageCommand("translate-page");
+    expect(controller.getStatus()).toBe("failed");
+    expect([...messages].reverse().find((message) => message.type === "PAGE_STATE")).toMatchObject({
+      errorCode: "USER_ACTIVATION_REQUIRED",
+    });
+
+    // The failure notice asks the user to click the icon again; that click must retry, not undo.
+    needsGesture = false;
+    await controller.handlePageCommand("translate-page");
+    expect(controller.getStatus()).toBe("completed");
+    expect(document.querySelectorAll("[data-benyi-translation]")).toHaveLength(1);
+    controller.dispose();
+  });
 });

@@ -155,6 +155,7 @@ export function errorCode(error: unknown): string {
     if (error.name === "NetworkError") return "MODEL_DOWNLOAD_FAILED";
     if (error.name === "QuotaExceededError") return "INPUT_TOO_LARGE";
     if (error.name === "AbortError") return "TRANSLATION_CANCELLED";
+    if (error.name === "TimeoutError") return "TRANSLATION_TIMEOUT";
   }
   return "UNKNOWN_ERROR";
 }
@@ -184,6 +185,8 @@ export function pageNoticeErrorMessage(code: string): string {
       return "请再次点击工具栏中的本译图标下载语言资源";
     case "INPUT_TOO_LARGE":
       return "部分段落超过本地翻译长度限制";
+    case "TRANSLATION_TIMEOUT":
+      return "本地翻译长时间无响应，请再次点击本译图标重试";
     default:
       return "本译翻译未完成，请重试";
   }

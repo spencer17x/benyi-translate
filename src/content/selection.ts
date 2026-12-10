@@ -473,6 +473,9 @@ function selectionErrorMessage(error: unknown): string {
   }
   if (error instanceof DOMException) {
     if (error.name === "NotSupportedError") return "当前设备暂不支持英语到简体中文的本地翻译。";
+    if (error.name === "NotAllowedError") {
+      return "首次使用需要下载本地语言资源，请选中文本后点击页面上的“译”按钮。";
+    }
     if (error.name === "NetworkError") return "本地语言资源准备失败，请检查网络后重试。";
     if (error.name === "QuotaExceededError") return "选中的文本超过了本地翻译能力限制。";
   }
