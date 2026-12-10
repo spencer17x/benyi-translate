@@ -12,8 +12,6 @@ import {
   type TaskStatus,
 } from "../shared/protocol";
 import { createId } from "../shared/id";
-import { PANEL_COMMANDS, type PanelCommand } from "../shared/commands";
-import type { PageCommandMessage } from "../shared/engine-protocol";
 import {
   DEFAULT_TRANSLATION_COLOR,
   normalizeTranslationColor,
@@ -232,13 +230,6 @@ function handlePageMessage(message: unknown): void {
       renderProgress();
       renderControls();
       break;
-    case "TASK_STATUS":
-      if (!matchesCurrentTask(message)) return;
-      taskStatus = message.status;
-      if (message.status !== "failed") taskErrorCode = undefined;
-      renderStatusFromTask();
-      renderControls();
-      break;
     case "TASK_ERROR":
       if (!matchesCurrentTask(message)) return;
       taskStatus = "failed";
@@ -286,42 +277,36 @@ async function startOrResumeTranslation(): Promise<void> {
   });
 }
 
+// Task controls carry the full task identity so the page rejects commands for stale tasks;
+// the page answers with PAGE_STATE, which remains the source of truth for the panel.
 function pauseTranslation(): void {
-  if (taskStatus !== "translating") return;
+  const identity = currentIdentity();
+  if (taskStatus !== "translating" || !identity) return;
+  if (!postToPage({ version: PROTOCOL_VERSION, type: "TRANSLATION_PAUSE", ...identity })) return;
   taskStatus = "paused";
-  void runPageCommand(PANEL_COMMANDS.togglePause).catch(() => undefined);
   setStatus("翻译已暂停，已完成的译文会保留。", "neutral");
   renderControls();
 }
 
 function cancelTranslation(): void {
+  const identity = currentIdentity();
+  if (!identity) return;
+  if (!postToPage({ version: PROTOCOL_VERSION, type: "TRANSLATION_CANCEL", ...identity })) return;
   taskStatus = "cancelled";
-  void runPageCommand(PANEL_COMMANDS.cancelTranslation).catch(() => undefined);
   setStatus("翻译已取消，已完成的译文仍保留在页面中。", "neutral");
   renderControls();
 }
 
 function undoTranslation(): void {
-  void runPageCommand(PANEL_COMMANDS.undoTranslation).catch(() => undefined);
+  const identity = currentIdentity();
+  if (!identity) return;
+  if (!postToPage({ version: PROTOCOL_VERSION, type: "PAGE_UNDO", ...identity })) return;
   taskId = undefined;
   taskStatus = "idle";
   progress = emptyProgress();
   setStatus("已恢复原始页面。", "neutral");
   renderProgress();
   renderControls();
-}
-
-async function runPageCommand(command: PanelCommand): Promise<void> {
-  if (activeTabId === undefined) throw new Error("No active tab");
-  const message: PageCommandMessage = {
-    version: PROTOCOL_VERSION,
-    type: "PAGE_COMMAND",
-    tabId: activeTabId,
-    command,
-  };
-  const response = (await chrome.runtime.sendMessage(message)) as
-    { accepted?: boolean } | undefined;
-  if (!response?.accepted) throw new Error("Page command was rejected");
 }
 
 function setDisplayMode(mode: DisplayMode): void {
@@ -331,11 +316,17 @@ function setDisplayMode(mode: DisplayMode): void {
   if (identity) postToPage({ version: PROTOCOL_VERSION, type: "PAGE_MODE_SET", ...identity, mode });
 }
 
-function postToPage(message: PanelToPageMessage): void {
+function postToPage(message: PanelToPageMessage): boolean {
+  if (!activePort) {
+    setStatus("无法连接当前页面，请刷新后重试。", "error");
+    return false;
+  }
   try {
-    activePort?.postMessage(message);
+    activePort.postMessage(message);
+    return true;
   } catch {
     setStatus("无法连接当前页面。", "error");
+    return false;
   }
 }
 

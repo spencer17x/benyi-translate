@@ -1,4 +1,4 @@
-import { isPageCommandMessage, type PageCommandMessage } from "../shared/engine-protocol";
+import type { PageCommandMessage } from "../shared/engine-protocol";
 import {
   isPanelCommand,
   isSelectionCommand,
@@ -62,17 +62,6 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   } else if (info.menuItemId === OPEN_PANEL_MENU_ID) {
     void chrome.sidePanel.open({ tabId: tab.id }).catch(() => undefined);
   }
-});
-
-chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
-  if (isPageCommandMessage(message)) {
-    if (sender.id !== chrome.runtime.id || sender.tab !== undefined) return false;
-    void runPageCommand(message.tabId, message.command)
-      .then(() => sendResponse({ accepted: true }))
-      .catch(() => sendResponse({ accepted: false }));
-    return true;
-  }
-  return false;
 });
 
 async function runPageCommand(tabId: number, command: PanelCommand): Promise<void> {

@@ -116,4 +116,17 @@ describe("protocol validation", () => {
       }),
     ).toBe(false);
   });
+
+  it("rejects the removed TASK_STATUS message", () => {
+    expect(
+      isPageToPanelMessage({
+        version: PROTOCOL_VERSION,
+        type: "TASK_STATUS",
+        tabId: 1,
+        pageId: "page",
+        taskId: "task",
+        status: "paused",
+      }),
+    ).toBe(false);
+  });
 });

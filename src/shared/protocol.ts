@@ -65,7 +65,6 @@ export type PageToPanelMessage =
       errorCode?: string;
     }
   | ({ version: 1; type: "TASK_PROGRESS"; progress: TaskProgress } & TaskIdentity)
-  | ({ version: 1; type: "TASK_STATUS"; status: TaskStatus } & TaskIdentity)
   | ({ version: 1; type: "TASK_ERROR"; errorCode: string } & TaskIdentity);
 
 export type PingMessage = { version: 1; type: "BENYI_PING" };
@@ -132,8 +131,6 @@ export function isPageToPanelMessage(value: unknown): value is PageToPanelMessag
   switch (value.type) {
     case "TASK_PROGRESS":
       return isTaskProgress(value.progress);
-    case "TASK_STATUS":
-      return isTaskStatus(value.status);
     case "TASK_ERROR":
       return typeof value.errorCode === "string" && value.errorCode.length <= 100;
     default:

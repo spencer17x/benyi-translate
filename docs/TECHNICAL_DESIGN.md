@@ -124,7 +124,6 @@ type PageToPanelMessage =
       errorCode?: string;
     }
   | ({ version: 1; type: "TASK_PROGRESS"; progress: TaskProgress } & TaskIdentity)
-  | ({ version: 1; type: "TASK_STATUS"; status: TaskStatus } & TaskIdentity)
   | ({ version: 1; type: "TASK_ERROR"; errorCode: string } & TaskIdentity);
 ```
 
@@ -163,6 +162,7 @@ type TaskProgress = {
 - 每个页面生命周期使用随机 `pageId`，导航后旧结果自动失效。
 - 每次开始生成新的 `taskId`，暂停和继续保持原 `taskId`，取消后重新开始必须生成新 `taskId`；每个批次使用唯一 `batchId`，迟到批次不得写回新任务。
 - 每个段落使用稳定 `segmentId`，结果不得依赖数组下标回写。
+- 控制面板的暂停、继续、取消、显示方式和撤销都通过任务端口发送并携带完整 `TaskIdentity`，页面拒绝与当前任务不符的指令；工具栏按钮和快捷键由 Service Worker 发送不带任务身份的 `PAGE_COMMAND`，只作用于页面当前任务。
 - 接收方必须校验消息版本、类型、字段长度、批次数量和来源标签页；消息中的 `tabId` 必须与可信的发送方上下文一致。
 - 批次必须设置最大段落数和最大正文字符数，超过上限的消息直接拒绝。
 - 正文不写入日志，不在错误消息中原样回显。
